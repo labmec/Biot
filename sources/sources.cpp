@@ -69,6 +69,8 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
     std::map<int,REAL> Elas; // matId --> Elas
     std::map<int,REAL> nu; // matId --> nu
     std::map<int,REAL> rho; // matId --> rho
+    std::map<int,REAL> cohesion; // matId --> cohesion
+    std::map<int,REAL> friction; // matId --> friction angle
     std::map<int,TPZManVector<double, 3>> preStress; 
     TPZManVector<double, 3>  preStressVec = {0.0, 0.0, 0.0};
 
@@ -89,6 +91,7 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
         layerIds.insert(layId);
         Elas[layer["matId"]] = layer["Young"];
         nu[layer["matId"]] = layer["Poisson"];
+        rho[layer["matId"]] = layer["Density"];
         preStressVec[0] = layer["PreStress"][0];
         preStressVec[1] = layer["PreStress"][1];
         preStressVec[2] = layer["PreStress"][2];
@@ -99,6 +102,8 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
         if(fault.find("Name") == fault.end()) DebugStop(); // check if the information exists
         int faultId = fault["matId"];
         faultIds.insert(faultId);
+        cohesion[fault["matId"]] = fault["Cohesion"];
+        friction[fault["matId"]] = fault["Friction"];
         preStressVec[0] = fault["PreStress"][0];
         preStressVec[1] = fault["PreStress"][1];
         preStressVec[2] = fault["PreStress"][2];
@@ -135,8 +140,8 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
     approxCreator.SetProbType(ProblemType::EElastic);
     if(HybridType) {
         approxCreator.SetHybridType(HybridizationType::EStandard); // EStandard, EStandardSquared, ESemi
-        approxCreator.SetHybridizeBoundary(); //? how hybridized some bcs
-        approxCreator.SetShouldCondense(true); //! change this
+        approxCreator.SetHybridizeBoundary(); 
+        approxCreator.SetShouldCondense(true); 
     }
     else {
         approxCreator.SetHybridType(HybridizationType::ENone);
@@ -150,7 +155,7 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
     // In-Situ State Stress / Body Forces
     TPZVec<STATE> fForces(3, 0.0);
     STATE pp = inputFile["InSitu_Stress"]["Pore-Pressure"];
-    STATE fxf = inputFile["InSitu_Stress"]["Sigma_H"]; //-2700*9.81e-6;
+    STATE fxf = inputFile["InSitu_Stress"]["Sigma_H"]; 
     STATE fyf = inputFile["InSitu_Stress"]["Sigma_v"];
     STATE fzf = inputFile["InSitu_Stress"]["Sigma_h"]; 
     fForces[0] = fxf;
@@ -169,12 +174,18 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
 
     for(int layId : layerIds){
         if(HybridType) {
-
-            if (Dim == 2) matLayer = new TPZHybridElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestrain);
+            // if (layId == 121 || layId == 122) pp = 0.0; //! toto Apagar isso
+            // else pp = inputFile["InSitu_Stress"]["Pore-Pressure"];
+            // fyf = rho[layId]*9.81/1.0e6; //! toto Apagar isso
+            // REAL Ko = 1.0;
+            // if (layId == 111 || layId == 112 || layId == 121 || layId == 122 || layId == 131 || layId == 132) Ko = 0.72; //! toto Apagar isso
+            // else if (layId == 141 || layId == 142 || layId == 151 || layId == 152 || layId == 161 || layId == 162) Ko = 0.9; //! toto Apagar isso
+            // fxf = fyf*Ko; //! toto Apagar isso
+            if (Dim == 2) matLayer = new TPZHybridElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestress);
             //else if (Dim == 3) matLayer = new TPZHybridElasticity3D(layId, Elas[layId], nu[layId], fForces);
         }
         else {
-            if (Dim == 2) matLayer = new TPZElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestrain);
+            if (Dim == 2) matLayer = new TPZElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestress);
             //else if (Dim == 3) matLayer = new TPZElasticity3D(layId, Elas[layId], nu[layId], fForces);
         }
         matLayer->SetPreStress(preStress[layId][0], preStress[layId][1], preStress[layId][2], 0.0);
@@ -220,15 +231,14 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
     int dim = cmesh->Dimension() - 1;
     int nstate = Dim;
 
-    if(!onlyPostProcFault && cmesh->FindMaterial(LagMatId)){
-        cmesh->DeleteMaterial(LagMatId);
-        auto nullmat = new TPZNullMaterialSol(LagMatId, dim, nstate);
-        nullmat->SetPorePressure(pp, 0.0);
-        cmesh->InsertMaterialObject(nullmat);
-        matIDpostProcess.insert(LagMatId);
-    }
+    // if(!onlyPostProcFault && cmesh->FindMaterial(LagMatId)){
+    //     cmesh->DeleteMaterial(LagMatId);
+    //     auto nullmat = new TPZNullMaterialSol(LagMatId, dim, nstate);
+    //     nullmat->SetPorePressure(pp, 0.0);
+    //     cmesh->InsertMaterialObject(nullmat);
+    //     matIDpostProcess.insert(LagMatId);
+    // }
 
-    //if(onlyPostProcFault) matIDpostProcess.clear();
 
     if (auto* cmesh_mult = dynamic_cast<TPZMultiphysicsCompMesh*>(cmesh)) {
         auto& meshvec = cmesh_mult->MeshVector();
@@ -239,13 +249,14 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
             TPZNullMaterialSol *matFrac = new TPZNullMaterialSol(faultId, 1, 2);
             TPZSlipMaterial *matSlip = new TPZSlipMaterial(faultId+10, 1, 2); //! Change this method
             matFrac->SetPorePressure(pp, preStress[faultId][0]);
-            matFrac->SetCriterionParameters(0.0, 25.0); //! CParameters HardCoded
+            matFrac->SetCriterionParameters(cohesion[faultId], friction[faultId]); //! CParameters HardCoded
             matSlip->SetPorePressure(pp, preStress[faultId][0]);
-            matSlip->SetCriterionParameters(0.0, 25.0);
+            matSlip->SetCriterionParameters(cohesion[faultId], friction[faultId]);
             flux_mesh->InsertMaterialObject(matFrac0);
             flux_mesh->InsertMaterialObject(matSlip0);
             cmesh->InsertMaterialObject(matFrac);
-            cmesh->InsertMaterialObject(matSlip);  
+            cmesh->InsertMaterialObject(matSlip); 
+            matIDpostProcess.insert(faultId); 
         }
 
         for (int el = 0; el < gmesh->NElements(); el++){
@@ -259,14 +270,21 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
             int nsides = gel->NSides();
             int nnodes = gel->NCornerNodes();
         
-            for(int side = nnodes; side < nsides; side++){
-                TPZGeoElSide gelside(gel, side);
+            if (!onlyPostProcFault) {
                 for(int faultId : faultIds){
-                    bool hasFaultNeigh = gelside.HasNeighbour(faultId); 
-                    if (hasFaultNeigh) {
-                        gel->SetMaterialId(faultId);
-                        if(onlyPostProcFault) matIDpostProcess.insert(faultId); 
-                        break;
+                    gel->SetMaterialId(faultId);
+                }
+            }
+
+            else {
+                for(int side = nnodes; side < nsides; side++){
+                    TPZGeoElSide gelside(gel, side);
+                    for(int faultId : faultIds){
+                        bool hasFaultNeigh = gelside.HasNeighbour(faultId); 
+                        if (hasFaultNeigh) {
+                            gel->SetMaterialId(faultId);
+                            break;
+                        }
                     }
                 }
             }
@@ -276,22 +294,26 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
     return cmesh;
 }
 
+
 TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType, std::set<int> &matIDpostProcess){
 
-    int fHybridType = inputFile["Simulation"]["ApproximationType"];
     const int Dim = inputFile["Dimension"];
+    if (!gmesh || Dim != 3 || gmesh->Dimension() != Dim) {
+        DebugStop();
+        return nullptr;
+    }
+
     int pOrder = inputFile["Simulation"]["pOrder"];
     int internalOrder = inputFile["Simulation"]["internalOrder"];
-    int fNSteps = inputFile["Simulation"]["Steps"];
     int onlyPostProcFault = inputFile["Simulation"]["PostProcFault"];
 
 
-    int nLayers = inputFile["nLayers"];
     std::set<int> layerIds;
     std::set<int> faultIds;
     std::map<int,REAL> Elas; // matId --> Elas
     std::map<int,REAL> nu; // matId --> nu
-    std::map<int,REAL> rho; // matId --> rho
+    std::map<int,REAL> cohesion; // matId --> cohesion
+    std::map<int,REAL> friction; // matId --> friction angle
     std::map<int,TPZManVector<double, 3>> preStress; 
     TPZManVector<double, 3>  preStressVec = {0.0, 0.0, 0.0};
 
@@ -299,7 +321,7 @@ TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType,
     std::map<int,int> bcForcingFuncs; // matId --> HasForcingFunc
     std::map<int,int> bcHyb; // matId --> ShouldHybridize
     std::map<int,int> bcTypes; // matId --> Type
-    std::map<int,TPZManVector<double, 2>> bcNormal; // matId --> unit normal to the surface
+    std::map<int,TPZManVector<double, 3>> bcNormal; // matId --> unit normal to the surface
     std::map<int,TPZFMatrix<REAL>> bcValues1; // matId --> Value1
     std::map<int,TPZManVector<STATE, 3>> bcValues2; // matId --> Value2
     TPZFMatrix<STATE> bcValueMat(Dim,Dim,0.0);
@@ -322,6 +344,8 @@ TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType,
         if(fault.find("Name") == fault.end()) DebugStop(); // check if the information exists
         int faultId = fault["matId"];
         faultIds.insert(faultId);
+        cohesion[faultId] = fault["Cohesion"];
+        friction[faultId] = fault["Friction"];
         preStressVec[0] = fault["PreStress"][0];
         preStressVec[1] = fault["PreStress"][1];
         preStressVec[2] = fault["PreStress"][2];
@@ -356,6 +380,11 @@ TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType,
     }
 
 
+    if (layerIds.empty()) {
+        DebugStop();
+        return nullptr;
+    }
+
     // Create and Set-Up Approximation Spaces
     TPZH1ApproxCreator approxCreator(gmesh);
     approxCreator.SetProbType(ProblemType::EElastic);
@@ -386,18 +415,14 @@ TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType,
 
     // Add materials
     TPZElasticity3D *matLayer = nullptr;
-    // TPZHybridElasticity2D *matLayer = nullptr;
-    // if(fHybridType) matLayer = dynamic_cast<TPZHybridElasticity2D*>(matLayer);
 
     for(int layId : layerIds){
         if(HybridType) {
 
-            // if (Dim == 2) matLayer = new TPZHybridElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestrain);
-            if (Dim == 3) matLayer = new TPZHybridElasticity3D(layId, Elas[layId], nu[layId], fForces);
+            matLayer = new TPZHybridElasticity3D(layId, Elas[layId], nu[layId], fForces);
         }
         else {
-            // if (Dim == 2) matLayer = new TPZElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestrain);
-            if (Dim == 3) matLayer = new TPZElasticity3D(layId, Elas[layId], nu[layId], fForces);
+            matLayer = new TPZElasticity3D(layId, Elas[layId], nu[layId], fForces);
         }
         matLayer->SetPreStress(preStress[layId][0], preStress[layId][1], 0.0, preStress[layId][2]);
         //matLayer->SetForcingFunction(inSituStress,1);
@@ -440,7 +465,7 @@ TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType,
     int DimLM = cmesh->Dimension() - 1;
     int nstate = Dim;
 
-    if(cmesh->FindMaterial(LagMatId)){
+    if(!onlyPostProcFault && cmesh->FindMaterial(LagMatId)){
         cmesh->DeleteMaterial(LagMatId);
         auto nullmat = new TPZNullMaterialSol(LagMatId, DimLM, nstate);
         nullmat->SetPorePressure(pp, 0.0);
@@ -448,31 +473,40 @@ TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType,
         matIDpostProcess.insert(LagMatId);
     }
 
-    if(onlyPostProcFault) matIDpostProcess.clear();
 
     if (auto* cmesh_mult = dynamic_cast<TPZMultiphysicsCompMesh*>(cmesh)) {
         auto& meshvec = cmesh_mult->MeshVector();
         TPZCompMesh* flux_mesh = meshvec[0];
         for(int faultId : faultIds){
             TPZNullMaterial<STATE> *matFrac0 = new TPZNullMaterial<STATE>(faultId, DimLM, nstate);
+            TPZNullMaterial<STATE> *matSlip0 = new TPZNullMaterial<STATE>(faultId+10, DimLM, nstate);
             TPZNullMaterialSol *matFrac = new TPZNullMaterialSol(faultId, DimLM, nstate);
-            matFrac->SetPorePressure(pp, preStress[faultId][0]); 
+            TPZSlipMaterial *matSlip = new TPZSlipMaterial(faultId+10, DimLM, nstate);
+            matFrac->SetPorePressure(pp, preStress[faultId][0]);
+            matFrac->SetCriterionParameters(cohesion[faultId], friction[faultId]); // Same criterion as CreateCompMesh.
+            matSlip->SetPorePressure(pp, preStress[faultId][0]);
+            matSlip->SetCriterionParameters(cohesion[faultId], friction[faultId]);
             flux_mesh->InsertMaterialObject(matFrac0);
+            flux_mesh->InsertMaterialObject(matSlip0);
             cmesh->InsertMaterialObject(matFrac);
+            cmesh->InsertMaterialObject(matSlip);
         }
 
         for (int el = 0; el < gmesh->NElements(); el++){
         
             TPZGeoEl* gel = gmesh->Element(el);
         
+            if (!gel || gel->HasSubElement() || gel->Dimension() != DimLM) continue;
+
             int elId = gel->MaterialId();
         
             if (elId != LagMatId) continue;
         
             int nsides = gel->NSides();
-            int nnodes = gel->NCornerNodes();
-        
-            for(int side = nnodes; side < nsides; side++){
+            // Only match the whole 2D face; an edge neighbour alone does not
+            // identify a fault surface in a 3D mesh.
+            for(int side = 0; side < nsides; side++){
+                if (gel->SideDimension(side) != DimLM) continue;
                 TPZGeoElSide gelside(gel, side);
                 for(int faultId : faultIds){
                     bool hasFaultNeigh = gelside.HasNeighbour(faultId); 
@@ -552,14 +586,13 @@ void ApplyFaultCohesion(TPZCompMesh* cmesh, json inputFile, std::set<int> &matID
     int fNSteps = inputFile["Simulation"]["Steps"];
     int Dim = inputFile["Dimension"];
     std::set<int> faultIds;
-    TPZManVector<STATE, 3> cohesionFault(2, 0.0);
+    TPZManVector<STATE, 3> cohesionFault(3, 0.0);
 
     for(auto& fault : inputFile["FaultData"]){
         if(fault.find("Stiff") == fault.end()) DebugStop(); 
         int faultId = fault["matId"];
         faultIds.insert(faultId);
-        cohesionFault[0] = fault["Stiff"][0];
-        cohesionFault[1] = fault["Stiff"][1];
+        for (int d = 0; d < Dim; d++) cohesionFault[d] = fault["Stiff"][d];
     }
 
     for(int faultId : faultIds){
@@ -580,7 +613,7 @@ void ApplyFaultCohesion(TPZCompMesh* cmesh, json inputFile, std::set<int> &matID
         
         if (faultIds.find(elId) == faultIds.end()) continue;
 
-        int slipTendency = FailureCheck(gel);
+        int slipTendency = 1; //FailureCheck(gel); //! Chgange this!!!
         if (slipTendency) {
             gel->SetMaterialId(elId+10); //! Change this method
         }
@@ -674,7 +707,7 @@ void LinePlot(TPZGeoMesh *gmesh, TPZCompMesh* cmesh, std::set<int> lineMatId, st
                 // gel->CenterPoint(gel->NNodes(),xi);
                 if (!cel)
                     continue;
-                cel->Solution(pt, 3, sigTsigN);
+                cel->Solution(pt, 6, sigTsigN);
                 cel->Solution(pt, 5, pp); 
                 postProc[1] = sigTsigN[0];
                 postProc[0] = pp[0];
@@ -941,21 +974,21 @@ TPZVec<REAL> ComputeError(TPZVec<TPZCompEl*> &celVecH1, TPZVec<TPZCompEl*> &celV
 
         int64_t H1index = celVecH1[el]->Index();
 
-        errorVec = CalcElementError(celVecH1[el], celVecHyb[el]);
+        //errorVec = CalcElementError(celVecH1[el], celVecHyb[el]);
         elSolMat(H1index,0) = std::sqrt(errorVec[0]);
         error += errorVec[0];
 
-        // elenergyVec = CalcElementEnergy(celVecH1[el], celVecHyb[el]);
-        // energyH1 += elenergyVec[0];
-        // energyHyb += elenergyVec[1];
+        elenergyVec = CalcElementEnergy(celVecHyb[el]);
+        energyH1 += elenergyVec[0];
+        energyHyb += elenergyVec[1];
     }
 
-    errorVec[0] = std::sqrt(error);
-    // energyVec[0] = (1./2.)*energyH1;
-    // energyVec[1] = (1./2.)*energyHyb;
+    //errorVec[0] = std::sqrt(error);
+    energyVec[0] = (1./2.)*energyH1;
+    energyVec[1] = (1./2.)*energyHyb;
 
-    return errorVec;
-    // return energyVec;
+    //return errorVec;
+    return energyVec;
 }
 
 TPZVec<STATE> CalcElementError(TPZCompEl* celH1, TPZCompEl* celHyb){
@@ -1044,29 +1077,108 @@ TPZVec<STATE> CalcElementError(TPZCompEl* celH1, TPZCompEl* celHyb){
     return errorVec;
 }
 
-TPZVec<REAL> CalcElementEnergy(TPZCompEl* celH1, TPZCompEl* celHyb){
+// TPZVec<REAL> CalcElementEnergy(TPZCompEl* celH1, TPZCompEl* celHyb){
 
-    REAL energyH1 = 0.;
+//     REAL energyH1 = 0.;
+//     REAL energyHyb = 0.;
+//     TPZVec<REAL> energyVec(2, 0.0);
+//     if(!celH1 || !celHyb) {
+//         std::cout << "No computational element found!\n";
+//         return energyVec;
+//     }
+
+//     int dim = celH1->Dimension();
+//     int matId = celH1->Reference()->MaterialId();
+
+ 
+//     TPZMaterial *matH1 = celH1->Material();
+//     TPZMaterial *matHyb = celHyb->Material();
+
+//     TPZElasticity2D *matElas = dynamic_cast<TPZElasticity2D*>(matH1); 
+//     TPZHybridElasticity2D *matElasHyb = dynamic_cast<TPZHybridElasticity2D*>(matHyb); 
+//     //downcasting—converting a base class pointer to a derived class pointer
+
+//     //const TPZIntPoints intrule = celH1->GetIntegrationRule(); //! Ask
+//     TPZGeoEl *gel = celH1->Reference();
+//     TPZIntPoints *intrule = gel->CreateSideIntegrationRule(gel->NSides()-1,4); //! WHAT ORDER
+//     int npoints = intrule->NPoints();
+
+//     TPZVec<REAL> xi(dim, 0.0);
+//     TPZFNMatrix<9,REAL> jac(dim,dim),jacinv(dim,dim),axes(dim,3); //jacobian
+//     REAL detjac;
+
+//     TPZVec<STATE> stressH1(3, 0.0);
+//     TPZVec<STATE> strainH1(3, 0.0);
+//     TPZVec<STATE> stressHyb(3, 0.0);
+//     TPZVec<STATE> strainHyb(3, 0.0);
+//     TPZFNMatrix<9, STATE> D(3, 3, 0.0); 
+
+//     // Performing numerical integration
+//     for (int point = 0; point < npoints; point++) {
+//         REAL weight;
+//         intrule->Point(point, xi, weight);
+//         gel->Jacobian(xi, jac, axes, detjac, jacinv);
+
+//         celH1->Solution(xi, 10, stressH1); 
+//         celH1->Solution(xi, 11, strainH1); 
+//         celHyb->Solution(xi, 10, stressHyb);
+//         celHyb->Solution(xi, 11, strainHyb);
+
+//         matElas->ComputeD(xi, D); //! DID SOMETHING ILEGAL
+
+//         //? strain stress
+//         for (int i = 0; i < dim; i++) { 
+//             for (int j = 0; j < dim; j++) {
+//                 energyH1 += (strainH1[i])*(stressH1[j]);
+//             }
+//         }
+
+//         for (int i = 0; i < dim; i++) {
+//             for (int j = 0; j < dim; j++) {
+//                 energyHyb += strainHyb[i]*stressHyb[j];
+//             }
+//         }
+
+//         //? strain D strain 
+//         // for (int i = 0; i < 3; i++) { 
+//         //     for (int j = 0; j < 3; j++) {
+//         //         energyH1 += (strainH1[i])*D(i,j)*(strainH1[j]);
+//         //     }
+//         // }
+
+//         // for (int i = 0; i < dim; i++) {
+//         //     for (int j = 0; j < dim; j++) {
+//         //         energyHyb += strainHyb[i]*D(i,j)*strainHyb[j];
+//         //     }
+//         // }
+
+//         energyVec[0] += energyH1*weight*fabs(detjac);
+//         energyVec[1] += energyHyb*weight*fabs(detjac);
+//     }
+//     delete intrule;
+//     return energyVec;
+// }
+
+TPZVec<REAL> CalcElementEnergy(TPZCompEl* celHyb){
+
     REAL energyHyb = 0.;
     TPZVec<REAL> energyVec(2, 0.0);
-    if(!celH1 || !celHyb) {
+    if(!celHyb) {
         std::cout << "No computational element found!\n";
         return energyVec;
     }
 
-    int dim = celH1->Dimension();
-    int matId = celH1->Reference()->MaterialId();
+    int dim = celHyb->Dimension();
+    int matId = celHyb->Reference()->MaterialId();
 
  
-    TPZMaterial *matH1 = celH1->Material();
     TPZMaterial *matHyb = celHyb->Material();
 
-    TPZElasticity2D *matElas = dynamic_cast<TPZElasticity2D*>(matH1); 
     TPZHybridElasticity2D *matElasHyb = dynamic_cast<TPZHybridElasticity2D*>(matHyb); 
     //downcasting—converting a base class pointer to a derived class pointer
 
     //const TPZIntPoints intrule = celH1->GetIntegrationRule(); //! Ask
-    TPZGeoEl *gel = celH1->Reference();
+    TPZGeoEl *gel = celHyb->Reference();
     TPZIntPoints *intrule = gel->CreateSideIntegrationRule(gel->NSides()-1,4); //! WHAT ORDER
     int npoints = intrule->NPoints();
 
@@ -1074,8 +1186,6 @@ TPZVec<REAL> CalcElementEnergy(TPZCompEl* celH1, TPZCompEl* celHyb){
     TPZFNMatrix<9,REAL> jac(dim,dim),jacinv(dim,dim),axes(dim,3); //jacobian
     REAL detjac;
 
-    TPZVec<STATE> stressH1(3, 0.0);
-    TPZVec<STATE> strainH1(3, 0.0);
     TPZVec<STATE> stressHyb(3, 0.0);
     TPZVec<STATE> strainHyb(3, 0.0);
     TPZFNMatrix<9, STATE> D(3, 3, 0.0); 
@@ -1086,20 +1196,12 @@ TPZVec<REAL> CalcElementEnergy(TPZCompEl* celH1, TPZCompEl* celHyb){
         intrule->Point(point, xi, weight);
         gel->Jacobian(xi, jac, axes, detjac, jacinv);
 
-        celH1->Solution(xi, 10, stressH1); 
-        celH1->Solution(xi, 11, strainH1); 
         celHyb->Solution(xi, 10, stressHyb);
         celHyb->Solution(xi, 11, strainHyb);
 
-        matElas->ComputeD(xi, D); //! DID SOMETHING ILEGAL
+        //matElas->ComputeD(xi, D); //! DID SOMETHING ILEGAL
 
         //? strain stress
-        for (int i = 0; i < dim; i++) { 
-            for (int j = 0; j < dim; j++) {
-                energyH1 += (strainH1[i])*(stressH1[j]);
-            }
-        }
-
         for (int i = 0; i < dim; i++) {
             for (int j = 0; j < dim; j++) {
                 energyHyb += strainHyb[i]*stressHyb[j];
@@ -1107,20 +1209,13 @@ TPZVec<REAL> CalcElementEnergy(TPZCompEl* celH1, TPZCompEl* celHyb){
         }
 
         //? strain D strain 
-        // for (int i = 0; i < 3; i++) { 
-        //     for (int j = 0; j < 3; j++) {
-        //         energyH1 += (strainH1[i])*D(i,j)*(strainH1[j]);
-        //     }
-        // }
-
         // for (int i = 0; i < dim; i++) {
         //     for (int j = 0; j < dim; j++) {
         //         energyHyb += strainHyb[i]*D(i,j)*strainHyb[j];
         //     }
         // }
 
-        energyVec[0] += energyH1*weight*fabs(detjac);
-        energyVec[1] += energyHyb*weight*fabs(detjac);
+        energyVec[0] += energyHyb*weight*fabs(detjac);
     }
     delete intrule;
     return energyVec;
@@ -1174,5 +1269,4 @@ void GetCompEls(TPZGeoMesh* gmesh, TPZCompMesh *cmeshH1, TPZCompMesh *cmeshHyb, 
 
         celVecHyb[gelId] = celHyb;
     }
-
 }

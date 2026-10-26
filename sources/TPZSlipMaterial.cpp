@@ -34,17 +34,19 @@ void TPZSlipMaterial::Contribute(const TPZVec<TPZMaterialDataT<STATE>> &datavec,
         normal(0, 0) /= n_norm;
         normal(1, 0) /= n_norm;
     }
+    for (int i = 0; i < fNState; i++) {
+        axes(i, 0) /= t_norm;
+    }
 
-    // TPZFNMatrix<400,STATE> phivec(fNState, nshape*fNState, 0.0); // Voigt notation
-    // for (int i = 0; i < nshape; i++) {
-    //     for (int s = 0; s < fNState; s++) {
-    //         phivec(s, fNState * i + s) = phiT(i, 0);
-    //     }
-    // }
-
+    TPZFNMatrix<10,STATE> nn(fNState, fNState, 0.0); // n outer n
+    TPZFNMatrix<10,STATE> tt(fNState, fNState, 0.0); // axes outer axes
+    TPZFNMatrix<10,STATE> Kn(fNState, fNState, 0.0); 
+    TPZFNMatrix<10,STATE> Kt(fNState, fNState, 0.0); 
     TPZFNMatrix<400,STATE> phivec(nshape*fNState, fNState, 0.0); // Voigt notation
     TPZFNMatrix<400,STATE> phivecN(nshape*fNState, fNState, 0.0); // Voigt notation
     TPZFNMatrix<400,STATE> phivecT(nshape*fNState, fNState, 0.0); // Voigt notation
+    TPZFNMatrix<400,STATE> Knphivec(nshape*fNState, fNState, 0.0); // Voigt notation
+    TPZFNMatrix<400,STATE> Ktphivec(nshape*fNState, fNState, 0.0); // Voigt notation
 
     for (int i = 0; i < nshape; i++) {
         for (int s = 0; s < fNState; s++) {
@@ -52,14 +54,27 @@ void TPZSlipMaterial::Contribute(const TPZVec<TPZMaterialDataT<STATE>> &datavec,
         }
     }
 
-    phivec.Multiply(normal,phivecN);
-    phivec.Multiply(axes,phivecT);
+    for(int i = 0; i < fNState; i++){
+        for(int j = 0; j < fNState; j++){
+            nn(i, j) = normal(i,0)*normal(j,0);
+            tt(i, j) = axes(i, 0)*axes(j, 0);
+        }
+    }
+
+    nn.MultiplyByScalar(fStiffFault[0], Kn);
+    tt.MultiplyByScalar(fStiffFault[1], Kt);
+    phivec.Multiply(nn,phivecN);
+    phivec.Multiply(tt,phivecT);
+    phivec.Multiply(Kn, Knphivec);
+    phivec.Multiply(Kt, Ktphivec);
 
 
-    REAL factor = fStiffFault[0] * weight; 
-    ek.AddContribution(0, 0, phivecN, 0, phivecN, 1, factor); 
-    factor = fStiffFault[1] * weight;
-    ek.AddContribution(0, 0, phivecT, 0, phivecT, 1, factor); 
+    REAL factor = weight; //* fStiffFault[0]; 
+    ek.AddContribution(0, 0, phivec, 0, Knphivec, 1, -factor); 
+    factor = weight; //* fStiffFault[1];
+    ek.AddContribution(0, 0, phivec, 0, Ktphivec, 1, -factor); 
+
+    std::cout << ek; 
 }
 
 int TPZSlipMaterial::ClassId() const {
@@ -170,8 +185,8 @@ REAL TPZSlipMaterial::slipTendency(const TPZVec<TPZMaterialDataT<STATE>> &datave
     } 
 
     Sol = datavec[0].sol[0]; // Em termos de XY
-    Sol[0] += fPreStressXX;
-    Sol[1] += fPreStressYY;
+    Sol[0] += fPreStressXX; //- fpp * (3400.0-datavec[0].x[1]);  
+    Sol[1] += fPreStressYY; //- fpp * (3400.0-datavec[0].x[1]);
     if (fDim+1 == 3) Sol[2] += fPreStressZZ;
 
     STATE trac_normal = 0.0;

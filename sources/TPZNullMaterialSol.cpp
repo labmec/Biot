@@ -213,8 +213,8 @@ void TPZNullMaterialSol::Solution(const TPZVec<TPZMaterialDataT<STATE>> &datavec
     } 
 
     Sol = datavec[0].sol[0]; // Em termos de XY
-    Sol[0] += fPreStressXX;
-    Sol[1] += fPreStressYY;
+    Sol[0] += fPreStressXX;// - fpp * (3400.0-datavec[0].x[1]);  
+    Sol[1] += fPreStressYY;// - fpp * (3400.0-datavec[0].x[1]);
     if (fDim+1 == 3) Sol[2] += fPreStressZZ;
 
     STATE trac_normal = 0.0;

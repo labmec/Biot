@@ -6,10 +6,13 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
     TPZLogger::InitializePZLOG();
 #endif
 
-    std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5.json");
+    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5.json");
     //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Ex3.json");
     //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test1.json");
-    std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5-3d.json");
+    std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test2.json");
+    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test-3Layers.json");
+    //std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5-3d.json");
+    std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Test-3Layers-3d.json");
 
     json fInputFile = json::parse(filejson,nullptr,true,true,true); 
 
@@ -33,20 +36,20 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
     }
     PrintGeoMesh(gmesh);
 
-    // TPZGeoMesh *gmesh3D = ExtrudeMesh(gmesh, 20.0, 5, matIDBCs);
+    //TPZGeoMesh *gmesh3D = ExtrudeMesh(gmesh, 20.0, 5, matIDBCs);
 
-    // PrintGeoMesh(gmesh3D);
+    //PrintGeoMesh(gmesh3D);
 
     //---------------------------- Computational Mesh ---------------------------------------
     //TPZCompMesh *cmesh = CreateCompMesh(gmesh, fInputFile, 0, matIDpostProcess);
     TPZCompMesh *cmesh_mult = CreateCompMesh(gmesh, fInputFile, 1, matIDpostProcess);
-    // fInputFile = json::parse(filejson3d,nullptr,true,true,true); 
-    // TPZCompMesh *cmesh_mult = CreateCompMesh3D(gmesh3D, fInputFile, 1, matIDpostProcess);
-    
+    //fInputFile = json::parse(filejson3d,nullptr,true,true,true); 
+    //TPZCompMesh *cmesh_mult = CreateCompMesh3D(gmesh3D, fInputFile, 1, matIDpostProcess);
+    PrintCompMesh(cmesh_mult);
+
     //--------------------------------- Analysis  --------------------------------------------
     //TPZLinearAnalysis *AnH1 = new TPZLinearAnalysis(cmesh);
     TPZLinearAnalysis *AnHyb = new TPZLinearAnalysis(cmesh_mult, RenumType::ENone);
-    PrintGeoMesh(gmesh);
     PrintCompMesh(cmesh_mult);
 
     //SetAnalysis(AnH1, cmesh);
@@ -55,9 +58,10 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
     //--------------------------------- Post-Process / Error Estimation  --------------------------------------------
     std::map<REAL, TPZVec<REAL>> postProcSol;
 
-    //PrintCompMesh(cmesh);
+    //PrintCompMesh(cmesh);    
     PrintCompMesh(cmesh_mult);
-    PrintGeoMesh(gmesh);
+    //PrintGeoMesh(gmesh);
+    //PrintGeoMesh(gmesh3D);
     
 
     // int64_t nels = gmesh->NElements();
@@ -85,15 +89,15 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
     for(int step = 0; step < fNSteps; step++){
         {
             const std::string plotfile = fMeshName + "_Hybrid";
-            constexpr int vtkRes{0};
-            TPZManVector<std::string, 10> fields = {"Displacement", "PorePressure", "SigmaX", "SigmaY", "StressEffecY", "StressEffecX"};
+            constexpr int vtkRes{3};
+            TPZManVector<std::string, 10> fields = {"Displacement", "Strain", "PorePressure", "SigmaX", "SigmaY", "StressEffecY", "StressEffecX"};
             auto vtk = TPZVTKGenerator(cmesh_mult, fields, plotfile, vtkRes);
             vtk.SetStep(step);
             vtk.Do();
         }
         {
             const std::string plotfile = fSigTSigN;
-            constexpr int vtkRes{0};
+            constexpr int vtkRes{3};
             TPZManVector<std::string, 10> fields = {"SigN", "SigT", "SigT_SigN", "SlipTendency"};
             auto vtk = TPZVTKGenerator(cmesh_mult, matIDpostProcess, fields, plotfile, vtkRes);
             vtk.SetStep(step);
@@ -113,15 +117,15 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
 
     {
         const std::string plotfile = fMeshName + "_Hybrid";
-        constexpr int vtkRes{0};
-        TPZManVector<std::string, 10> fields = {"Displacement", "PorePressure", "SigmaX", "SigmaY", "StressEffecY", "StressEffecX"};
+        constexpr int vtkRes{3};
+        TPZManVector<std::string, 10> fields = {"Displacement", "Strain", "PorePressure", "SigmaX", "SigmaY", "StressEffecY", "StressEffecX"};
         auto vtk = TPZVTKGenerator(cmesh_mult, fields, plotfile, vtkRes);
         vtk.SetStep(fNSteps);
         vtk.Do();
     }
     {
         const std::string plotfile = fSigTSigN;
-        constexpr int vtkRes{0};
+        constexpr int vtkRes{2};
         TPZManVector<std::string, 10> fields = {"SigN", "SigT", "SigT_SigN", "SlipTendency"};
         auto vtk = TPZVTKGenerator(cmesh_mult, matIDpostProcess, fields, plotfile, vtkRes);
         vtk.SetStep(fNSteps);

@@ -8,6 +8,7 @@
 #include <Elasticity/TPZElasticity3D.h>
 #include <Elasticity/TPZHybridElasticity2D.h>
 #include <Elasticity/TPZHybridElasticity3D.h>
+#include "TPZDynamicHybridElasticity2D.h"
 #include <TPZLinearAnalysis.h>
 #include "TPZSSpStructMatrix.h"
 #include "pzstepsolver.h"
@@ -75,7 +76,7 @@ TPZVec<REAL> ComputeError(TPZVec<TPZCompEl*> &celVecH1, TPZVec<TPZCompEl*> &celV
 
 TPZVec<REAL> CalcElementError(TPZCompEl* celH1, TPZCompEl* celHyb);
 
-TPZVec<REAL> CalcElementEnergy(TPZCompEl* celH1, TPZCompEl* celHyb);
+TPZVec<REAL> CalcElementEnergy(TPZCompEl* celHyb);
 
 void PrintGeoMesh(TPZGeoMesh *gmesh);
 

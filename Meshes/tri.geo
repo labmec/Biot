@@ -1,32 +1,60 @@
-lc = 1.0;
+SetFactory("OpenCASCADE");
 
-Point(1) = {0.0, 0,   0, lc};
-Point(2) = {1.0, 0,   0, lc};
-Point(3) = {1.0, 1.0, 0, lc};
-Point(4) = {0.0, 1.0, 0, lc};
+// ==================================================
+// PARAMETERS
+// ==================================================
 
-Line(1) = {1,2};
-Line(2) = {2,3};
-Line(3) = {3,4};
-Line(4) = {4,1};
+Lx = 10.0;
+Ly = 10.0;
 
-Curve Loop(1) = {1,2,3,4};
-Plane Surface(1) = {1};
+lc = 5.0;
 
-Physical Curve("bottom", 6) = {1};
-Physical Curve("right", 5)  = {2};
-Physical Curve("top", 7)    = {3};
-Physical Curve("left", 4)   = {4};
+// ==================================================
+// POINTS
+// ==================================================
 
-Physical Surface("domain", 1) = {1};
+Point(1) = {0,  0,  0, lc};
+Point(2) = {Lx, 0,  0, lc};
+Point(3) = {Lx, Ly, 0, lc};
+Point(4) = {0,  Ly, 0, lc};
 
-// One element per edge
-Transfinite Curve {1,2,3,4} = 2;
+// ==================================================
+// BOUNDARY LINES
+// ==================================================
 
-// Structured interpolation from the 4 corners
-Transfinite Surface {1} Alternate;
+Line(1) = {1, 2}; // bottom
+Line(2) = {2, 3}; // right
+Line(3) = {3, 4}; // top
+Line(4) = {4, 1}; // left
 
-// Triangular mesh (do not recombine)
+// ==================================================
+// SURFACE
+// ==================================================
+
+Curve Loop(10) = {1, 2, 3, 4};
+Plane Surface(10) = {10};
+
+// ==================================================
+// PHYSICAL GROUPS
+// ==================================================
+
+Physical Surface("domain") = {10};
+
+Physical Curve("bottom") = {1};
+Physical Curve("right")  = {2};
+Physical Curve("top")    = {3};
+Physical Curve("left")   = {4};
+Physical Point("dxy")   = {1};
+
+// ==================================================
+// MESH OPTIONS
+// ==================================================
+
+// Unstructured triangular mesh
+Mesh.Algorithm = 6; // Frontal-Delaunay
+
+Mesh.MeshSizeMin = lc;
+Mesh.MeshSizeMax = lc;
+
+// Keep triangular elements
 Mesh.RecombineAll = 0;
-
-//Mesh 2;

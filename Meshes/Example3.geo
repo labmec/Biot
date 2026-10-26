@@ -90,8 +90,8 @@ Line(8)  = {13,14};
 Line(9)  = {15,16};
 Line(10) = {17,18};
 
-Line(11) = {19,20};
-Line(12) = {21,22};
+//Line(11) = {19,20};
+//Line(12) = {21,22};
 
 Line(13) = {23,24};
 Line(14) = {25,26};
@@ -180,21 +180,6 @@ Line(13) = {23,14};
 // ==================================================
 // LAYER SURFACES
 // ==================================================
-//
-// The geometry produces 14 elementary surfaces:
-//
-//       Layer 1 : 1,  2
-//       Layer 2 : 3,  4
-//       Layer 3 : 5,  6
-//       Layer 4 : 7,  8
-//       Layer 5 : 9, 10
-//       Layer 6 : 11,12
-//       Layer 7 : 13,14
-//
-// The first surface of each pair is on the left
-// side of the fault and the second on the right.
-//
-
 
 // --------------------------------------------------
 // Layer 1
@@ -262,12 +247,12 @@ Plane Surface(8) = {ll};
 
 // Left
 ll = newreg;
-Curve Loop(ll) = {-9,21,11,-106};
+Curve Loop(ll) = {-9,21,22,13,-106,-107};
 Plane Surface(9) = {ll};
 
 // Right
 ll = newreg;
-Curve Loop(ll) = {10,109,-12,-28};
+Curve Loop(ll) = {10,109,110,-14,-29,-28};
 Plane Surface(10) = {ll};
 
 
@@ -276,14 +261,14 @@ Plane Surface(10) = {ll};
 // --------------------------------------------------
 
 // Left
-ll = newreg;
-Curve Loop(ll) = {-11,22,13,-107};
-Plane Surface(11) = {ll};
+//ll = newreg;
+//Curve Loop(ll) = {-11,22,13,-107};
+//Plane Surface(11) = {ll};
 
 // Right
-ll = newreg;
-Curve Loop(ll) = {12,110,-14,-29};
-Plane Surface(12) = {ll};
+//ll = newreg;
+//Curve Loop(ll) = {12,110,-14,-29};
+//Plane Surface(12) = {ll};
 
 
 // --------------------------------------------------
@@ -317,7 +302,6 @@ Physical Surface("domain") =
     5, 6,
     7, 8,
     9, 10,
-    11, 12,
     13, 14
 };
 
@@ -346,9 +330,9 @@ Physical Surface("layer_51") = {9};
 
 Physical Surface("layer_52") = {10};
 
-Physical Surface("layer_61") = {11};
+//Physical Surface("layer_61") = {11};
 
-Physical Surface("layer_62") = {12};
+//Physical Surface("layer_62") = {12};
 
 Physical Surface("layer_71") = {13};
 
@@ -443,10 +427,10 @@ Physical Curve("interface_4") =
     9,10
 };
 
-Physical Curve("interface_5") =
-{
-    11,12
-};
+//Physical Curve("interface_5") =
+//{
+//    11,12
+//};
 
 Physical Curve("interface_6") =
 {
@@ -533,7 +517,18 @@ Field[5].FieldsList =
     2,4
 };
 
-Background Field = 5;
+// Finer target size on geological layers 5 and 6
+lc_layer = lc / 10;
+Field[6] = MathEval;
+Field[6].F = Sprintf("%g", lc_layer);
+
+Field[7] = Restrict;
+Field[7].InField = 6;
+Field[7].SurfacesList = {9, 10};
+
+Field[8] = Min;
+Field[8].FieldsList = {5, 7};
+Background Field = 8;
 
 
 // ==================================================

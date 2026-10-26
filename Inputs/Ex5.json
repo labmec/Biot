@@ -3,7 +3,7 @@
   "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/Example5.msh", 
   "Simulation" : {
     "ApproximationType" : 1, // Classic H1: 0, Hybrid H1: 1
-    "Steps" : 10,
+    "Steps" : 4,
     "PostProcFault" : 1, // All Lagrange els: 0, Only Fault els: 1
     "pOrder" : 2,
     "internalOrder" : 2
@@ -55,7 +55,7 @@
       "Poisson" : 0.25,
       "Density" : 2700,
       "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [4.0, 4.0, 0.0] 
+      "StepStress" : [20.0, 20.0, 0.0] 
     },
     {
       "Name" : "layer_32",
@@ -107,6 +107,8 @@
     {
       "Name" : "Fault", //! Colocar propriedades fault
       "matId" : 201,
+      "Cohesion" : 0.0,
+      "Friction" : 25.0, //Degrees
       "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
       "StepStress" : [0.0, 0.0, 0.0],
       "Stiff" : [0.0, 1.0e10] //kn, kt
@@ -114,8 +116,10 @@
     {
       "Name" : "ResFault",
       "matId" : 202,
+      "Cohesion" : 0.0,
+      "Friction" : 25.0, //Degrees
       "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [4.0, 4.0, 0.0],
+      "StepStress" : [20.0, 20.0, 0.0],
       "Stiff" : [0.0, 1.0e10] //kn, kt
     }
     // {
@@ -126,10 +130,10 @@
     // }
   ],
   "InSitu_Stress" : {
-    "Sigma_v" : -0.0226, // MPa/km
+    "Sigma_v" : -0.226, // MPa/km
     "Sigma_H" : 0.0, //0.01582
     "Sigma_h" : 0.0,
-    "Pore-Pressure" : 0.01
+    "Pore-Pressure" : 0.1
   },
   "BCs": [
     {
@@ -172,7 +176,7 @@
       "Type" : 1, 
       "normal" : [0.0, 0.0],
       "Value1" : [[0.0, 0.0],[0.0, 1.0e11]], //constrained in y-direction
-      "Value2" : [0.0, -0.630], // (GradSigV + GradPP) * 50 overburden
+      "Value2" : [0.0, -6.30], // (GradSigV + GradPP) * 50 overburden
       "ForcingFunction" : 0,
       "HybridizeBC" : 0
     }
