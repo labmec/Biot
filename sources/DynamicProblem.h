@@ -9,6 +9,7 @@
 #include <Elasticity/TPZHybridElasticity2D.h>
 #include <Elasticity/TPZHybridElasticity3D.h>
 #include "TPZDynamicHybridElasticity2D.h"
+#include "TPZLagrangeMultiplierCS.h"
 #include <TPZLinearAnalysis.h>
 #include "TPZSSpStructMatrix.h"
 #include "pzstepsolver.h"
@@ -69,7 +70,7 @@ public:
 
     void Initialize();
 
-    void CalculateAeff(TPZAutoPointer<TPZMatrix<STATE>> Aeff);
+    void CalculateAeff(TPZAutoPointer<TPZMatrix<STATE>> &Aeff);
 
     void CalculateInitialAcceleration();
 
@@ -80,6 +81,8 @@ public:
     void CorrectPredictions(TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &v_next, TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred);
 
     void NewmarkMethod();
+
+    void GenerateOutFile(const std::string& filename = "SimulationResults");
 
     void SaveResults();
     
@@ -127,11 +130,9 @@ private:
 
     std::set<int> fBcElsIds;
 
-    std::ofstream fSolutionFile;
+    TPZAutoPointer<std::ofstream> fSolutionFile{nullptr};
 
     std::vector<std::pair<STATE, TPZFMatrix<STATE>>> fSavedSolutionVec;
 };
-
-std::ofstream GenerateOutFile();
 
 #endif

@@ -73,8 +73,6 @@ void TPZSlipMaterial::Contribute(const TPZVec<TPZMaterialDataT<STATE>> &datavec,
     ek.AddContribution(0, 0, phivec, 0, Knphivec, 1, -factor); 
     factor = weight; //* fStiffFault[1];
     ek.AddContribution(0, 0, phivec, 0, Ktphivec, 1, -factor); 
-
-    std::cout << ek; 
 }
 
 int TPZSlipMaterial::ClassId() const {

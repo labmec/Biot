@@ -32,6 +32,7 @@ int main(int argc, char* argv[]) {
 
 //-------------------------------- Computational Mesh ---------------------------------------
     mySimulation.SetLoadFunction(myLoadFunc);
+    mySimulation.SetLoadFunctionBC(myLoadFuncBC);
     TPZCompMesh *cmesh_mult = mySimulation.CreateCompMesh();
     PrintCompMesh(cmesh_mult);
 
@@ -48,7 +49,6 @@ int main(int argc, char* argv[]) {
     mySimulation.NewmarkMethod();
 
 //------------------------------ Post-Process / Save Results  ------------------------------
-    std::map<REAL, TPZVec<REAL>> postProcSol;
 
 }
 
@@ -62,16 +62,28 @@ void myLoadFunc(const TPZVec<REAL> &x, STATE time, TPZVec<STATE> &res){ //TODO C
 };
 
 // load that smoothly ramps to its final traction
+// void myLoadFuncBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TPZFMatrix<REAL> &matVal){
+
+//     const REAL tractionMagnitude = 1.; // Force per unit area.
+//     const REAL rampTime = 0.1;
+//     const REAL pi = std::acos(-1.);
+
+//     const REAL t = time;
+//     const REAL ramp = t < rampTime ? 0.5 * (1. - std::cos(pi * t / rampTime)) : 1.;
+
+//     rhsVal.Fill(0.);
+//     rhsVal[0] = 0.0;
+//     rhsVal[1] = -tractionMagnitude * ramp;
+// };
+
 void myLoadFuncBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TPZFMatrix<REAL> &matVal){
 
-    const REAL tractionMagnitude = 1.; // Force per unit area.
-    const REAL rampTime = 0.1;
+    const REAL amplitude = 10.; // load Pa
     const REAL pi = std::acos(-1.);
-
-    const REAL t = time;
-    const REAL ramp = t < rampTime ? 0.5 * (1. - std::cos(pi * t / rampTime)) : 1.;
+    const REAL freq = 5.; // frequency Hz
+    const REAL omega = 2 * pi * freq; // angular frequency rad/s
 
     rhsVal.Fill(0.);
     rhsVal[0] = 0.0;
-    rhsVal[1] = -tractionMagnitude * ramp;
+    rhsVal[1] = -amplitude * std::cos(omega * time);
 };

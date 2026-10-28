@@ -5,7 +5,7 @@
     "ApproximationType" : 1, // Classic H1: 0, Hybrid H1: 1
     "Steps" : 1,
     "PostProcFault" : 0, // All Lagrange els: 0, Only Fault els: 1
-    "pOrder" : 2,
+    "pOrder" : 1,
     "internalOrder" : 2
   },
   "Dimension": 2,
@@ -18,7 +18,7 @@
       "Young" : 5.0,
       "Poisson" : 0.25,
       "Density" : 2700,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
+      "PreStress" : [10.0, 5.0, 0.0], //stress_xx, stress_yy, stress_xy
       "StepStress" : [0.0, 0.0, 0.0]
     }
   ],

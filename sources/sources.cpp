@@ -145,7 +145,7 @@ TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, s
     }
     else {
         approxCreator.SetHybridType(HybridizationType::ENone);
-        approxCreator.SetShouldCondense(false);
+        approxCreator.SetShouldCondense(true);
     }
     approxCreator.IsRigidBodySpaces() = true;
     approxCreator.SetDefaultOrder(pOrder);

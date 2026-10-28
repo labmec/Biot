@@ -163,7 +163,7 @@ TPZCompMesh* DynamicSimulation::CreateCompMesh(){
         else {matLayer = new TPZElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestress);
         }
         matLayer->SetPreStress(preStress[layId][0], preStress[layId][1], preStress[layId][2], 0.0);
-        matLayer->SetForcingFunction(LoadFunc, 0);
+        //matLayer->SetForcingFunction(LoadFunc, 0);
         approxCreator.InsertMaterialObject(matLayer);
     }
 
@@ -226,24 +226,60 @@ TPZLinearAnalysis* DynamicSimulation::SetAnalysis(RenumType renumtype){
     return fAnalysis;
 }
 
+// void DynamicSimulation::SetAssemblyMode(AssemblyMode mode){
+
+//     // Set volume materials before assembling.
+//     for (int Id : fVolElsIds){
+//         TPZMaterial* matBase = fCmesh->FindMaterial(Id); 
+//         TPZDynamicHybridElasticity2D* matHyb = dynamic_cast<TPZDynamicHybridElasticity2D*>(matBase);
+    
+//         if (mode == AssemblyMode::EStiff){
+//             matHyb->SetAssemblyMode(TPZDynamicHybridElasticity2D::AssemblyMode::EStiff); //! Has to disable the condensation of K
+//             fAnalysis->Assemble();
+//         }
+//         else if (mode == AssemblyMode::EMass){
+//             matHyb->SetAssemblyMode(TPZDynamicHybridElasticity2D::AssemblyMode::EMass);
+//             fAnalysis->Assemble();
+//         }
+//         else{
+//             std::cout << "Error on AssemblyMode!";
+//          DebugStop();
+//         }
+//     }
+// }
+
 void DynamicSimulation::SetAssemblyMode(AssemblyMode mode){
 
-    for (int Id : fVolElsIds){
-        TPZMaterial* matBase = fCmesh->FindMaterial(Id); 
-        TPZDynamicHybridElasticity2D* matHyb = dynamic_cast<TPZDynamicHybridElasticity2D*>(matBase);
-    
-        if (mode == AssemblyMode::EStiff){
-            matHyb->SetAssemblyMode(TPZDynamicHybridElasticity2D::AssemblyMode::EStiff); //! Has to disable the condensation of K
-            fAnalysis->Assemble();
+    // Set volume materials before assembling.
+    for (int Id : fVolElsIds) {
+        auto *matVol = dynamic_cast<TPZDynamicHybridElasticity2D *>(fCmesh->FindMaterial(Id));
+        if (!matVol) DebugStop();
+
+        matVol->SetAssemblyMode(mode == AssemblyMode::EMass
+                            ? TPZDynamicHybridElasticity2D::AssemblyMode::EMass
+                            : TPZDynamicHybridElasticity2D::AssemblyMode::EStiff);
+    }
+
+    // Temporarily suppress interface contributions in mass mode.
+    std::vector<std::pair<TPZLagrangeMultiplierCS<STATE> *, STATE>> savedMultipliers;
+
+    if (mode == AssemblyMode::EMass) {
+        for (const auto &mat : fCmesh->MaterialVec()) {
+            auto *interface = dynamic_cast<TPZLagrangeMultiplierCS<STATE> *>(mat.second);
+
+            if (interface) {
+                savedMultipliers.emplace_back(interface, interface->Multiplier());
+                interface->SetMultiplier(0.);
+            }
         }
-        else if (mode == AssemblyMode::EMass){
-            matHyb->SetAssemblyMode(TPZDynamicHybridElasticity2D::AssemblyMode::EMass);
-            fAnalysis->Assemble();
-        }
-        else{
-            std::cout << "Error on AssemblyMode!";
-         DebugStop();
-        }
+    }
+
+    // Assemble matrices
+    fAnalysis->Assemble();
+
+    // Set each interface's original sign and magnitude.
+    for (const auto &matInt : savedMultipliers) {
+        matInt.first->SetMultiplier(matInt.second);
     }
 }
 
@@ -251,6 +287,7 @@ void DynamicSimulation::AssembleMatrices(){
 
     SetAssemblyMode(AssemblyMode::EStiff);
     this->fStiffMatrix = fAnalysis->MatrixSolver<STATE>().Matrix()->Clone();
+    this->fLoadVector = fAnalysis->Rhs(); //! Check if it is here
 
     this->fDampMatrix = fStiffMatrix->Clone();
     this->fDampMatrix->Zero(); //! Not included in the system yet
@@ -288,13 +325,13 @@ void DynamicSimulation::Initialize(){
 
     this->fDisplacement = fAnalysis->Solution(); //! Has to be the initial condition u0
     this->fVelocity = fAnalysis->Solution(); //! Has to be the initial condition v0
+    this->fLoadVector = fAnalysis->Rhs();
     this->fCurrentTime = 0.0;
     CalculateInitialAcceleration(); 
-    this->fLoadVector = fAnalysis->Rhs();
-    this->fSolutionFile = GenerateOutFile(); 
+    GenerateOutFile(); 
 }
 
-void DynamicSimulation::CalculateAeff(TPZAutoPointer<TPZMatrix<STATE>> Aeff){
+void DynamicSimulation::CalculateAeff(TPZAutoPointer<TPZMatrix<STATE>> &Aeff){
     
     TPZFMatrix<STATE> resK;
     TPZFMatrix<STATE> resC;
@@ -429,14 +466,14 @@ void DynamicSimulation::NewmarkMethod(){
     }
 }
 
-std::ofstream GenerateOutFile(){
+void DynamicSimulation::GenerateOutFile(const std::string& filename){
     std::string dispFileName = "Displacement-Solution.txt";
     std::string velFileName = "Velocity-Solution.txt";
     std::string accelFileName = "Acceleration-Solution.txt";
 
-    std::ofstream results_out(dispFileName, std::ios::out);
+    std::ofstream results_out(dispFileName);
 
-    return results_out;
+    this->fSolutionFile = new std::ofstream(dispFileName);
 }
 
 void DynamicSimulation::SaveResults(){
@@ -444,7 +481,8 @@ void DynamicSimulation::SaveResults(){
     auto &disp_sol = fDisplacement; //fAnalysis->Solution();
 
     std::string currentTime = "Simulation Time : " + std::to_string(fCurrentTime); 
-    disp_sol.Print(currentTime.c_str(), fSolutionFile);
+    disp_sol.Print(currentTime.c_str(), *fSolutionFile);
+    fSolutionFile->flush();
 
 	std::pair<STATE, TPZFMatrix<STATE>> mypair;
 	mypair.first = fCurrentTime;

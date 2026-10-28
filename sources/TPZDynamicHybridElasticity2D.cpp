@@ -13,12 +13,15 @@ void TPZDynamicHybridElasticity2D::Contribute(const TPZVec<TPZMaterialDataT<STAT
         ContributeMass(datavec, weight, ek);
         return;
     }
-
     TPZHybridElasticity2D::Contribute(datavec, weight, ek, ef);
 }
 
 void TPZDynamicHybridElasticity2D::ContributeBC(const TPZVec<TPZMaterialDataT<STATE>> &datavec, REAL weight, TPZFMatrix<STATE> &ek,TPZFMatrix<STATE> &ef,TPZBndCondT<STATE> &bc)
 {
+    if (fAssemblyMode == AssemblyMode::EMass) {
+        return;
+    }
+
     TPZHybridElasticity2D::ContributeBC(datavec, weight, ek, ef, bc);
 }
 
