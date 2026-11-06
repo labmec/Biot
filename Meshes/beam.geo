@@ -1,6 +1,6 @@
 // Change nx and ny independently (positive integers).
-nx = 30;
-ny = 4;
+nx = 5;
+ny = 2;
 
 Point(1) = {0, 0, 0};
 Point(2) = {1, 0, 0};
@@ -18,7 +18,7 @@ Plane Surface(1) = {1};
 Transfinite Curve {1, 3} = nx + 1;
 Transfinite Curve {2, 4} = ny + 1;
 Transfinite Surface {1} = {1, 2, 3, 4};
-//Recombine Surface {1};
+Recombine Surface {1};
 Mesh.ElementOrder = 1;
 
 Physical Curve("bottom") = {1};

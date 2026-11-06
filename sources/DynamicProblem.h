@@ -8,10 +8,12 @@
 #include <Elasticity/TPZElasticity3D.h>
 #include <Elasticity/TPZHybridElasticity2D.h>
 #include <Elasticity/TPZHybridElasticity3D.h>
+#include "TPZDynamicElasticity2D.h"
 #include "TPZDynamicHybridElasticity2D.h"
 #include "TPZLagrangeMultiplierCS.h"
 #include <TPZLinearAnalysis.h>
 #include "TPZSSpStructMatrix.h"
+#include "pzfstrmatrix.h"
 #include "pzstepsolver.h"
 #include "TPZMultiphysicsCompMesh.h"
 #include "TPZApproxCreator.h"
@@ -58,6 +60,10 @@ public:
 
     void SetLoadFunctionBC(LoadFunctionBC load);
 
+    void SetInitialDisplacement();
+    
+    void SetInitialVelocity();
+
     void SetCurrentTime(STATE time);
 
     void SetTimeStep(const REAL timeStep);
@@ -66,19 +72,25 @@ public:
 
     void SetAssemblyMode(AssemblyMode mode); 
 
-    void AssembleMatrices();
+    void AssembleMatrices(bool compInitAcceleration = false);
 
     void Initialize();
 
-    void CalculateAeff(TPZAutoPointer<TPZMatrix<STATE>> &Aeff);
+    void SolveStaticProblem();
+
+    void FilterDisplacement(int condType);
+
+    void ApplyEquationFilter(int condType);
+
+    void CalculateEffSystem();
 
     void CalculateInitialAcceleration();
 
-    void CalculateEquilibrium(TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred);
+    void CalculateEquilibrium(TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred);
 
     void CalculatePredictions(TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred);
 
-    void CorrectPredictions(TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &v_next, TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred);
+    void CorrectPredictions(TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &v_next, TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred);
 
     void NewmarkMethod();
 
@@ -112,6 +124,10 @@ private:
 
     TPZAutoPointer<TPZMatrix<STATE>> fDampMatrix;
 
+    TPZAutoPointer<TPZMatrix<STATE>> fEffectiveSys;
+
+    TPZAutoPointer<TPZMatrix<STATE>> fConstraint;
+
     TPZFMatrix<STATE> fLoadVector;
 
     TPZFMatrix<STATE> fDisplacement;
@@ -132,7 +148,14 @@ private:
 
     TPZAutoPointer<std::ofstream> fSolutionFile{nullptr};
 
+    json fVtkSeries = {
+                    {"file-series-version", "1.0"},
+                    {"files", json::array()}
+                    };
+
     std::vector<std::pair<STATE, TPZFMatrix<STATE>>> fSavedSolutionVec;
+
+    std::set<int> fStoreMatIds;
 };
 
 #endif

@@ -1,5 +1,9 @@
 #include "DynamicProblem.h"
 
+#ifdef PZ_USING_MKL
+#include "TPZSYSMPPardiso.h"
+#endif
+
 
 DynamicSimulation::DynamicSimulation(json inputFile){
 
@@ -89,6 +93,7 @@ TPZCompMesh* DynamicSimulation::CreateCompMesh(){
         if(bc.find("Name") == bc.end()) DebugStop();
         int bcId = bc["matId"];
         bcIds.insert(bcId);
+        fStoreMatIds.insert(bcId);
         bcForcingFuncs[bc["matId"]] = bc["ForcingFunction"];
         bcHyb[bc["matId"]] = bc["HybridizeBC"];
         bcTypes[bc["matId"]] = bc["Type"];
@@ -160,10 +165,13 @@ TPZCompMesh* DynamicSimulation::CreateCompMesh(){
         if(fHybridType) {
             matLayer = new TPZDynamicHybridElasticity2D(layId, Elas[layId], nu[layId], rho[layId], fxf, fyf, pp, planestress);
         }
-        else {matLayer = new TPZElasticity2D(layId, Elas[layId], nu[layId], fxf, fyf, pp, planestress);
+        else {
+            matLayer = new TPZDynamicElasticity2D(layId, Elas[layId], nu[layId], rho[layId], fxf, fyf, pp, planestress);
         }
         matLayer->SetPreStress(preStress[layId][0], preStress[layId][1], preStress[layId][2], 0.0);
-        //matLayer->SetForcingFunction(LoadFunc, 0);
+        if(fLoadFunction){
+            matLayer->SetForcingFunction(LoadFunc, 0);
+        }
         approxCreator.InsertMaterialObject(matLayer);
     }
 
@@ -197,6 +205,11 @@ TPZCompMesh* DynamicSimulation::CreateCompMesh(){
         //CompMeshName = "CompMesh_H1";
     }
 
+    int LagMatId = approxCreator.HybridData().fLagrangeMatId;
+
+    int WrapMatId = approxCreator.HybridData().fWrapMatId;
+
+
     const std::string fMeshName = fTestName + "_CompMesh";
     cmesh->SetName(fMeshName);
 
@@ -214,7 +227,7 @@ TPZLinearAnalysis* DynamicSimulation::SetAnalysis(RenumType renumtype){
     #else
     TPZFStructMatrix<STATE> matMixed(fCmesh);
     #endif
-    matMixed.SetNumThreads(0);
+    matMixed.SetNumThreads(4);
     an->SetStructuralMatrix(matMixed);
 
     TPZStepSolver<STATE> step;
@@ -226,44 +239,39 @@ TPZLinearAnalysis* DynamicSimulation::SetAnalysis(RenumType renumtype){
     return fAnalysis;
 }
 
-// void DynamicSimulation::SetAssemblyMode(AssemblyMode mode){
-
-//     // Set volume materials before assembling.
-//     for (int Id : fVolElsIds){
-//         TPZMaterial* matBase = fCmesh->FindMaterial(Id); 
-//         TPZDynamicHybridElasticity2D* matHyb = dynamic_cast<TPZDynamicHybridElasticity2D*>(matBase);
-    
-//         if (mode == AssemblyMode::EStiff){
-//             matHyb->SetAssemblyMode(TPZDynamicHybridElasticity2D::AssemblyMode::EStiff); //! Has to disable the condensation of K
-//             fAnalysis->Assemble();
-//         }
-//         else if (mode == AssemblyMode::EMass){
-//             matHyb->SetAssemblyMode(TPZDynamicHybridElasticity2D::AssemblyMode::EMass);
-//             fAnalysis->Assemble();
-//         }
-//         else{
-//             std::cout << "Error on AssemblyMode!";
-//          DebugStop();
-//         }
-//     }
-// }
-
 void DynamicSimulation::SetAssemblyMode(AssemblyMode mode){
+
+    int fHybridType = fInputFile["Simulation"]["ApproximationType"];
 
     // Set volume materials before assembling.
     for (int Id : fVolElsIds) {
-        auto *matVol = dynamic_cast<TPZDynamicHybridElasticity2D *>(fCmesh->FindMaterial(Id));
-        if (!matVol) DebugStop();
+        if(fHybridType){
+            auto *matVol = dynamic_cast<TPZDynamicHybridElasticity2D *>(fCmesh->FindMaterial(Id));
+            if (!matVol) DebugStop();
 
-        matVol->SetAssemblyMode(mode == AssemblyMode::EMass
-                            ? TPZDynamicHybridElasticity2D::AssemblyMode::EMass
-                            : TPZDynamicHybridElasticity2D::AssemblyMode::EStiff);
+            matVol->SetAssemblyMode(mode == AssemblyMode::EMass
+                                ? TPZDynamicHybridElasticity2D::AssemblyMode::EMass
+                                : TPZDynamicHybridElasticity2D::AssemblyMode::EStiff);
+        }
+        else{
+            auto *matVol = dynamic_cast<TPZDynamicElasticity2D *>(fCmesh->FindMaterial(Id));
+            if (!matVol) DebugStop();
+
+            matVol->SetAssemblyMode(mode == AssemblyMode::EMass
+                                ? TPZDynamicElasticity2D::AssemblyMode::EMass
+                                : TPZDynamicElasticity2D::AssemblyMode::EStiff);
+        }
     }
+}
 
-    // Temporarily suppress interface contributions in mass mode.
+void DynamicSimulation::AssembleMatrices(bool compInitAcceleration){
+
+    int fHybridType = fInputFile["Simulation"]["ApproximationType"];
     std::vector<std::pair<TPZLagrangeMultiplierCS<STATE> *, STATE>> savedMultipliers;
 
-    if (mode == AssemblyMode::EMass) {
+    SetAssemblyMode(AssemblyMode::EStiff);
+    // If computing initial acceleration, temporarily suppress interface contributions in Stiff mode.
+    if(fHybridType && compInitAcceleration){
         for (const auto &mat : fCmesh->MaterialVec()) {
             auto *interface = dynamic_cast<TPZLagrangeMultiplierCS<STATE> *>(mat.second);
 
@@ -273,27 +281,60 @@ void DynamicSimulation::SetAssemblyMode(AssemblyMode mode){
             }
         }
     }
-
-    // Assemble matrices
     fAnalysis->Assemble();
-
-    // Set each interface's original sign and magnitude.
-    for (const auto &matInt : savedMultipliers) {
-        matInt.first->SetMultiplier(matInt.second);
-    }
-}
-
-void DynamicSimulation::AssembleMatrices(){
-
-    SetAssemblyMode(AssemblyMode::EStiff);
     this->fStiffMatrix = fAnalysis->MatrixSolver<STATE>().Matrix()->Clone();
-    this->fLoadVector = fAnalysis->Rhs(); //! Check if it is here
-
+    this->fLoadVector = fAnalysis->Rhs(); 
     this->fDampMatrix = fStiffMatrix->Clone();
     this->fDampMatrix->Zero(); //! Not included in the system yet
 
+    // Restore the saved interface multipliers to original sign and magnitude.
+    for (const auto &matInt : savedMultipliers) {
+        matInt.first->SetMultiplier(matInt.second);
+    }
+
+    savedMultipliers.clear();
+
     SetAssemblyMode(AssemblyMode::EMass);
+    // Temporarily suppress interface contributions in mass mode.
+    if(fHybridType && !compInitAcceleration){
+        for (const auto &mat : fCmesh->MaterialVec()) {
+            auto *interface = dynamic_cast<TPZLagrangeMultiplierCS<STATE> *>(mat.second);
+
+            if (interface) {
+                savedMultipliers.emplace_back(interface, interface->Multiplier());
+                interface->SetMultiplier(0.);
+            }
+        }
+    }
+    fAnalysis->Assemble();
     this->fMassMatrix = fAnalysis->MatrixSolver<STATE>().Matrix()->Clone();
+
+    // Restore the saved interface multipliers to original sign and magnitude.
+    for (const auto &matInt : savedMultipliers) {
+        matInt.first->SetMultiplier(matInt.second);
+    }
+
+    if(!compInitAcceleration) {
+        SetAssemblyMode(AssemblyMode::EStiff);
+    }
+}
+
+void DynamicSimulation::SetInitialDisplacement(){ 
+
+    if (fInputFile["Simulation"]["SolveStaticProblem"]){
+        //FilterDisplacement(); //! marina Acho que não precisa
+        fDisplacement = fAnalysis->Solution();
+    }
+    else{
+        fDisplacement = fAnalysis->Solution();
+        fDisplacement.Zero();
+    }
+}
+    
+void DynamicSimulation::SetInitialVelocity(){ 
+
+    this->fVelocity = fAnalysis->Solution(); 
+    fVelocity.Zero();
 }
 
 void DynamicSimulation::SetCurrentTime(STATE time) {
@@ -323,69 +364,105 @@ void DynamicSimulation::SetLoadFunctionBC(LoadFunctionBC load) {
 
 void DynamicSimulation::Initialize(){
 
-    this->fDisplacement = fAnalysis->Solution(); //! Has to be the initial condition u0
-    this->fVelocity = fAnalysis->Solution(); //! Has to be the initial condition v0
-    this->fLoadVector = fAnalysis->Rhs();
+    SetInitialDisplacement();
+    SetInitialVelocity();
+    // this->fLoadVector = fAnalysis->Rhs();
     this->fCurrentTime = 0.0;
     CalculateInitialAcceleration(); 
+    CalculateEffSystem();
     GenerateOutFile(); 
+    fVtkSeries["files"] = json::array(); 
 }
 
-void DynamicSimulation::CalculateAeff(TPZAutoPointer<TPZMatrix<STATE>> &Aeff){
+void DynamicSimulation::SolveStaticProblem(){
+    
+    if (fInputFile["Simulation"]["SolveStaticProblem"]){
+        SetAssemblyMode(AssemblyMode::EStiff);
+        fAnalysis->Assemble();
+        fAnalysis->Solve();
+        fAnalysis->LoadSolution();
+        //fCmesh->TransferMultiphysicsSolution(); //? Is this necessary
+        std::string fSimulationName = fInputFile["MeshName"];
+        const std::string plotfile = fSimulationName + "_Static";
+        const int vtkRes = fInputFile["Resolution"];
+        TPZManVector<std::string, 10> fields = {"Displacement", "Strain", "SigmaX", "SigmaY", "StressEffecY", "StressEffecX"};
+        auto vtk = TPZVTKGenerator(fCmesh, fields, plotfile, vtkRes, 2);
+        vtk.SetNThreads(0);
+        vtk.Do();
+    }
+    else{
+        return;
+    }
+}
+
+void DynamicSimulation::CalculateEffSystem(){
     
     TPZFMatrix<STATE> resK;
     TPZFMatrix<STATE> resC;
     TPZFMatrix<STATE> resM;
     TPZFMatrix<STATE> resA;
 
-    REAL mult = fBeta * fDt * fDt;
-    fStiffMatrix->MultiplyByScalar(mult, resK);
+    AssembleMatrices();
+
+    REAL mult = 1. / (fBeta * fDt * fDt);
+    fMassMatrix->MultiplyByScalar(mult, resM);
 
     mult = fGamma * fDt;
     fDampMatrix->MultiplyByScalar(mult, resC);
 
-    fMassMatrix->MultiplyByScalar(1.0, resM);
+    fStiffMatrix->MultiplyByScalar(1.0, resK);
 
-    resA = resM + resC + resK;
+    resA = resK + resM + resC;
 
-    Aeff = new TPZFMatrix<STATE>(resA); // dynamically allocated copy
+    this->fEffectiveSys = new TPZFMatrix<STATE>(resA); // dynamically allocated copy
 }
 
-void DynamicSimulation::CalculateInitialAcceleration() {
+void DynamicSimulation::CalculateInitialAcceleration(){
 
-    TPZFMatrix<STATE> Ku;
+    TPZFMatrix<STATE> Ku = fDisplacement;
+    Ku.Zero();
     TPZFMatrix<STATE> Cv;
-        
-    AssembleMatrices();
+
+    AssembleMatrices(true); 
+
+    std::string name = "U0 = "; 
+    fDisplacement.Print(name.c_str(), std::cout, EMathematicaInput);
 
     fStiffMatrix->Multiply(fDisplacement, Ku);
+    //Ku.AddContribution(0, 0, *fStiffMatrix, 0, fDisplacement, 0, 1.0);
     //fDampMatrix->Multiply(fVelocity, Cv);
 
-    fAnalysis->Rhs() = fLoadVector - Ku; // f(0) - Cv_0 - Ku_0
+    fAnalysis->Rhs() = fLoadVector - Ku; // f(0) - Ku_0
 
-    fAnalysis->Solve(); // M a_0 = f(0) - Cv_0 - Ku_0
+    fAnalysis->Solve(); // M a_0 = f(0) - Ku_0
     fAnalysis->LoadSolution();
     this->fAcceleration = fAnalysis->Solution();
+
+    // std::string name = "Displa = "; 
+    // fDisplacement.Print(name.c_str(), std::cout);
+    // name = "Accele = "; 
+    // fAcceleration.Print(name.c_str(), std::cout);
 }
 
-void DynamicSimulation::CalculateEquilibrium(TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred) {
+void DynamicSimulation::CalculateEquilibrium(TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred) {
 
-    TPZFMatrix<STATE> Ku;
+    TPZFMatrix<STATE> Mu = u_pred;
+    Mu.Zero();
     TPZFMatrix<STATE> Cv;
-    TPZAutoPointer<TPZMatrix<STATE>> Aeff; 
-    CalculateAeff(Aeff);
-        
-    //AssembleMatrices();
+    TPZFMatrix<STATE> resU;
 
-    fStiffMatrix->Multiply(fDisplacement, Ku);
-    //fDampMatrix->Multiply(fVelocity, Cv);
+    REAL mult = 1. / (fBeta * fDt * fDt);
+    u_pred.MultiplyByScalar(mult, resU);
+    //fMassMatrix->Multiply(resU, Mu);
+    Mu.AddContribution(0, 0, *fMassMatrix, 0, resU, 0, 1.0);
+    //fDampMatrix->Multiply(v_pred, Cv);
 
-    fAnalysis->Rhs() = fLoadVector - Ku; // f(n+1) - Cv_pred - Ku_pred
-    fAnalysis->MatrixSolver<STATE>().SetMatrix(Aeff);
+    fAnalysis->Rhs() = fLoadVector + Mu;
+    fAnalysis->MatrixSolver<STATE>().SetMatrix(fEffectiveSys);
 
-    fAnalysis->Solve(); // Aeff a_next = f(n+1) - Cv_pred - Ku_pred
+    fAnalysis->Solve(); // Aeff u_next = f(n+1) + M u_pred
     fAnalysis->LoadSolution();
-    a_next = fAnalysis->Solution();
+    u_next = fAnalysis->Solution();
 }
 
 void DynamicSimulation::CalculatePredictions(TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred){
@@ -395,7 +472,7 @@ void DynamicSimulation::CalculatePredictions(TPZFMatrix<STATE> &u_pred, TPZFMatr
 
     REAL mult = fDt;
     fVelocity.MultiplyByScalar(mult, resv);
-    mult = fDt * fDt * (1/2 - fBeta);
+    mult = fDt * fDt * (0.5 - fBeta);
     fAcceleration.MultiplyByScalar(mult, resa);
     
     u_pred = fDisplacement + resv + resa;
@@ -406,22 +483,24 @@ void DynamicSimulation::CalculatePredictions(TPZFMatrix<STATE> &u_pred, TPZFMatr
     v_pred = fVelocity + resa;
 }
 
-void DynamicSimulation::CorrectPredictions(TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred, TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &v_next){
+void DynamicSimulation::CorrectPredictions(TPZFMatrix<STATE> &a_next, TPZFMatrix<STATE> &v_next, TPZFMatrix<STATE> &u_next, TPZFMatrix<STATE> &u_pred, TPZFMatrix<STATE> &v_pred){
     
-    TPZFMatrix<STATE> resa;
+    TPZFMatrix<STATE> resA;
+    TPZFMatrix<STATE> resU;
 
-    REAL mult = fBeta * fDt * fDt;
-    a_next.MultiplyByScalar(mult, resa);
-    
-    u_next = u_pred + resa;
+    REAL mult = 1. / (fBeta * fDt * fDt);
+    resU = u_next - u_pred;
+    resU.MultiplyByScalar(mult, a_next);
 
     mult = fGamma * fDt;
-    resa.Zero();
-    a_next.MultiplyByScalar(mult, resa);
-    v_next = v_pred + resa;
+    resA.Zero();
+    a_next.MultiplyByScalar(mult, resA);
+    v_next = v_pred + resA;
 }
 
 void DynamicSimulation::NewmarkMethod(){
+
+    if(!fCmesh || !fAnalysis) DebugStop();
 
     TPZFMatrix<STATE> u_pred = fDisplacement;
     TPZFMatrix<STATE> v_pred = fVelocity;
@@ -430,30 +509,32 @@ void DynamicSimulation::NewmarkMethod(){
     TPZFMatrix<STATE> a_next = fAcceleration;
 
     if (fNSteps == 0) fNSteps = fInputFile["Simulation"]["NumSteps"]; // In case not assigned 
-    if (fDt == 0.0) fNSteps = fInputFile["Simulation"]["TimeStep"]; // In case not assigned 
+    if (fDt == 0.0) fDt = fInputFile["Simulation"]["TimeStep"]; // In case not assigned 
 
     REAL dt = fDt;
     STATE t_next = fCurrentTime;
 
     SaveResults();
     PostProcessTimeStep(2, 0);
-
+    
     for(int n = 0; n < fNSteps; n++){
 
         t_next = (n + 1)*dt;
         SetCurrentTime(t_next);
 
+        std::cout << "Starting step " << n+1 << "\n";
+
         // Predict displacement and velocity
         CalculatePredictions(u_pred, v_pred);
 
-        // Solve equilibrium for the next acceleration
-        SetAssemblyMode(AssemblyMode::EStiff); //! Acho que pode ser chamado 1 vez depois de Initialize
-        this->fAnalysis->AssembleResidual();
+        // Solve equilibrium for the next displacement with the Effective System
+        this->fAnalysis->AssembleResidual(); //Materials are in stiffness mode, Assemble only the load vector at the updated time.
         this->fLoadVector = fAnalysis->Rhs();
-        CalculateEquilibrium(a_next, u_pred, v_pred);
+
+        CalculateEquilibrium(u_next, u_pred, v_pred);
         
-        // Correct displacement and velocity
-        CorrectPredictions(u_next, v_next, a_next, u_pred, v_pred);
+        // Compute next acceleration and velocity
+        CorrectPredictions(a_next, v_next, u_next, u_pred, v_pred);
 
         // Update vectors
         this->fDisplacement = u_next;
@@ -462,7 +543,7 @@ void DynamicSimulation::NewmarkMethod(){
         
         // Save/Store results
         SaveResults();
-        PostProcessTimeStep(2, n+1); //TODO
+        PostProcessTimeStep(2, n+1); 
     }
 }
 
@@ -494,7 +575,6 @@ void DynamicSimulation::PostProcessTimeStep(int dimToPost, int step) {
 
     auto start_time = std::chrono::steady_clock::now();
     fAnalysis->LoadSolution(fDisplacement);
-    TPZStack<std::string, 10> scalnames;
 
     const std::string plotfile = fInputFile["MeshName"];
     const int vtkRes = fInputFile["Resolution"];
@@ -504,7 +584,137 @@ void DynamicSimulation::PostProcessTimeStep(int dimToPost, int step) {
     int nthreads = 0; //!Hard coded
     vtk.SetNThreads(nthreads);
     vtk.Do();
+
+    const std::string vtkFilename = plotfile + "." + std::to_string(step) + ".vtk";
+    
+    fVtkSeries["files"].push_back({
+                                {"name", vtkFilename},
+                                {"time", fCurrentTime}
+                                });
+
+    std::ofstream seriesFile(plotfile + ".vtk.series");
+    seriesFile << fVtkSeries.dump(2); // converts the JSON object into a string, using 2 spaces for indentation
     
     auto total_time = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count() / 1000.;
-    std::cout << "Total time post process = " << total_time << " seconds" << std::endl;
+    //std::cout << "Total time post process = " << total_time << " seconds" << std::endl;
+}
+
+void DynamicSimulation::FilterDisplacement(int condType){
+
+    // Imposing 0 values at the LM in the initial solution vector
+    // Imposing Dirichlet BCs directly in the cmesh solution vector
+    fCmesh->Reference()->ResetReference();
+    fCmesh->LoadReferences();
+
+    int bcId = 0;
+    int bcType = 0;
+    TPZManVector<double, 3> bcValue;
+
+    TPZFMatrix<STATE> &cmesh_sol = fCmesh->Solution();
+    int nel = fGmesh->NElements();
+    for (int el = 0; el < nel; el++)
+    {
+        TPZGeoEl *gel = fGmesh->Element(el);
+
+        int elMatID = gel->MaterialId();
+
+        if (fStoreMatIds.find(elMatID) == fStoreMatIds.end())
+            continue;
+
+        TPZCompEl *cel = gel->Reference();
+
+        int64_t nConnects = cel->NConnects();
+
+        int ncorner = gel->NCornerNodes();
+
+        if(fCmesh->ApproxSpace().Style() != TPZCreateApproximationSpace::EMultiphysics) nConnects = ncorner; //Ask
+
+        for (int64_t iconn = 0; iconn < nConnects; iconn++) {
+            
+            int64_t seq = cel->Connect(iconn).SequenceNumber();
+            
+            auto firstEq = fCmesh->Block().Position(seq);
+            
+            int64_t blockSize = fCmesh->Block().Size(seq);
+
+            REAL bcValue;
+            bool found = false;
+            for (auto& bc : fInputFile["BCs"]){
+                if(bc["matId"] == elMatID){
+                    bcValue = bc["Value2"][0];
+                    bcType = bc["Type"];
+                    found = true;
+                    break;
+                }
+            }
+
+            if(!found) DebugStop();
+
+            if(bcType == condType){
+                for (int64_t eq = firstEq; eq < firstEq + blockSize; eq++) { // loop over equations block
+                    if (eq - firstEq < ncorner) cmesh_sol.PutVal(eq, 0, 0.0);
+                }
+            }
+        }
+    }
+
+    if(fCmesh->ApproxSpace().Style() == TPZCreateApproximationSpace::EMultiphysics) fCmesh->TransferMultiphysicsSolution(); 
+
+    // When the internal dofs are condensed, the analysis solution size is different from the cmesh solution size
+    // Analysis only holds the independent equations, while cmesh holds all equations
+    // Insert cmesh Solution to the Analysis Solution
+    int cmesh_neq = fCmesh->NEquations();
+    TPZFMatrix<STATE> &sol = fAnalysis->Solution();
+    for (int i = 0; i < cmesh_neq; i++)
+    {
+        sol.PutVal(i, 0, cmesh_sol.GetVal(i, 0));
+    }
+}
+
+void DynamicSimulation::ApplyEquationFilter(int condType){
+
+    fCmesh->LoadReferences();
+    std::set<int64_t> removeEquations;
+    TPZFMatrix<STATE> sol = fCmesh->Solution();
+
+    int bcId = 0;
+    int bcType = 0;
+
+    for (auto el : fGmesh->ElementVec())
+    {
+        int elMatID = el->MaterialId();
+
+        if (fStoreMatIds.find(elMatID) == fStoreMatIds.end())
+            continue;
+
+        for(auto& bc : fInputFile["BCs"]){
+            bcId = bc["matId"];
+            bcType = bc["Type"];
+            if(bcId == elMatID) 
+                break;
+        }
+
+        if (bcType != condType)
+            continue;
+
+        TPZCompEl *compEl = el->Reference();
+
+        int64_t nConnects = compEl->NConnects();
+
+        for (int64_t iconn = 0; iconn < nConnects; iconn++)
+        {
+            int64_t seq = compEl->Connect(iconn).SequenceNumber();
+            auto firstEq = fCmesh->Block().Position(seq);
+            int64_t blockSize = fCmesh->Block().Size(seq);
+
+            for (int64_t eq = firstEq; eq < firstEq + blockSize; eq++)
+            {
+                removeEquations.insert(eq);
+            }
+        }
+    }
+
+    TPZEquationFilter filter(fCmesh->NEquations());
+    filter.ExcludeEquations(removeEquations);
+    fAnalysis->StructMatrix()->EquationFilter() = filter;
 }

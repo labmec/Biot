@@ -4,9 +4,10 @@
   "Resolution": 1,
   "Simulation" : {
     "ApproximationType" : 1, // Classic H1: 0, Hybrid H1: 1
+    "SolveStaticProblem" : true, 
     "TimeStep" : 0.002, //dt
-    "NumSteps" : 50, //number of iterations //? make it (tf - ti)/dt
-    "pOrder" : 2,
+    "NumSteps" : 200, //number of iterations //? make it (tf - ti)/dt
+    "pOrder" : 1,
     "internalOrder" : 2
   },
   "Dimension": 2,
@@ -16,7 +17,7 @@
       "matId" : 1,
       "Young" : 2.1e4, // MPa
       "Poisson" : 0.3,
-      "Density" : 8.0e-4, // kg/m3
+      "Density" : 1.0, // Mkg/m3
       "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
       "StepStress" : [0.0, 0.0, 0.0]
     }
