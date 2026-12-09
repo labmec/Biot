@@ -54,7 +54,7 @@ TPZGeoMesh* GenerateGeoMesh(std::string filename, json inputFile, std::set<int> 
 
 TPZGeoMesh* ExtrudeMesh(TPZGeoMesh* finegmesh, REAL thickness, int numLayers, std::set<int> &matIdBCs, std::string meshName = "GeoMesh3D");
 
-TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, int HybridType, std::set<int> &matIDpostProcess);
+TPZCompMesh *CreateCompMesh(TPZGeoMesh* gmesh, json inputFile, std::set<int> &matIDpostProcess);
 
 TPZCompMesh *CreateCompMesh3D(TPZGeoMesh* gmesh, json inputFile, int HybridType, std::set<int> &matIDpostProcess);
 
@@ -70,9 +70,9 @@ void FailureSearch(TPZGeoMesh *gmesh, TPZCompMesh* cmesh, std::set<int> lineMatI
 
 int FailureCheck(TPZGeoEl* gel);
 
-void GetCompEls(TPZGeoMesh* gmesh, TPZCompMesh *cmeshH1, TPZCompMesh *cmeshHyb, TPZVec<TPZCompEl*> &celVecH1, TPZVec<TPZCompEl*> &celVecHyb, std::set<int> matId);
+void GetCompEls(TPZGeoMesh* gmesh, TPZCompMesh *cmeshHyb, TPZStack<TPZCompEl*> &celVecHyb, std::set<int> &matIds);
 
-TPZVec<REAL> ComputeError(TPZVec<TPZCompEl*> &celVecH1, TPZVec<TPZCompEl*> &celVecHyb, TPZFMatrix<STATE> &elSolMat);
+TPZVec<REAL> ComputeError(TPZVec<TPZCompEl*> &celVecHyb, TPZFMatrix<STATE> &elSolMat);
 
 TPZVec<REAL> CalcElementError(TPZCompEl* celH1, TPZCompEl* celHyb);
 

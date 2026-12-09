@@ -1,11 +1,11 @@
 {
   "MeshName" : "Test-Hydro-Pressure",
-  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/quad.msh", 
+  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/tri.msh", 
   "Simulation" : {
     "ApproximationType" : 1, // Classic H1: 0, Hybrid H1: 1
     "Steps" : 1,
     "PostProcFault" : 0, // All Lagrange els: 0, Only Fault els: 1
-    "pOrder" : 1,
+    "pOrder" : 2,
     "internalOrder" : 2
   },
   "Dimension": 2,
@@ -69,7 +69,7 @@
       "Type" : 2, 
       "normal" : [1.0, 0.0],
       "Value1" : [[1.0e11, 0.0],[0.0, 0.0]], //constrained in x-direction
-      "Value2" : [1.0e11, 0.0],
+      "Value2" : [0.0, 0.0],
       "ForcingFunction" : 0,
       "HybridizeBC" : 0
     },

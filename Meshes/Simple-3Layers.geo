@@ -32,6 +32,12 @@ Point(20) = {200, 200, 0, lc};
 Point(1001) = {50, 0,   0, lc};
 Point(1002) = {90, 200, 0, lc};
 
+// Extra
+Point(21) = {0,   -20,   0, lc};
+Point(22) = {200,   -20,   0, lc};
+Point(23) = {0,   220,   0, lc};
+Point(24) = {200,   220,   0, lc};
+
 // ==================================================
 // OUTER BOUNDARY AND LAYER INTERFACES
 // ==================================================
@@ -61,6 +67,14 @@ Line(11)  = {15,19};
 Line(12)  = {2,9};
 Line(13)  = {9,17};
 Line(14)  = {17,20};
+
+// Extra Lines
+Line(15) = {1, 21};
+Line(16) = {21, 22};
+Line(17) = {22, 2};
+Line(18) = {19, 23};
+Line(19) = {23, 24};
+Line(20) = {24, 20};
 
 // ==================================================
 // FAULT GEOMETRY
@@ -111,12 +125,20 @@ ll = newreg;
 Curve Loop(ll) = {-6,14,-8,-104,-103};
 Plane Surface(6) = {ll};
 
+ll = newreg;
+Curve Loop(ll) = {15, 16, 17, -2, -1};
+Plane Surface(7) = {ll};
+
+ll = newreg;
+Curve Loop(ll) = {18, 19, 20, -8, -7};
+Plane Surface(8) = {ll};
+
 // ==================================================
 // PHYSICAL GROUPS
 // ==================================================
 
 // Entire domain
-Physical Surface("domain") = {1,2,3,4,5,6};
+Physical Surface("domain") = {1,2,3,4,5,6,7,8};
 
 // Geological layers
 Physical Surface("layer_11") = {1};
@@ -135,10 +157,10 @@ Physical Curve("Fault") = {100,101,104};
 Physical Curve("ResFault") = {102,103};
 
 // External boundaries
-Physical Curve("bottom") = {1,2};
-Physical Curve("top")    = {7,8};
-Physical Curve("left")   = {9,10,11};
-Physical Curve("right")  = {12,13,14};
+Physical Curve("bottom") = {16};
+Physical Curve("top")    = {19};
+Physical Curve("left")   = {15,9,10,11,18};
+Physical Curve("right")  = {17,12,13,14,20};
 
 // Horizontal geological interfaces
 Physical Curve("interface_1") = {3,4};

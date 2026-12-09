@@ -1,17 +1,15 @@
 #include "sources.h"
 
-void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
+void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstream &outfilePostProc) {
 
 #ifdef PZ_LOG
     TPZLogger::InitializePZLOG();
 #endif
 
-    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5.json");
-    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Ex3.json");
     //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test1.json");
-    std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test2.json");
-    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test-3Layers.json");
-    //std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5-3d.json");
+    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test2.json");
+    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test-FaultRegion.json");
+    std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test-FaultEmbedded.json");
     std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Test-3Layers-3d.json");
 
     json fInputFile = json::parse(filejson,nullptr,true,true,true); 
@@ -42,7 +40,7 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
 
     //---------------------------- Computational Mesh ---------------------------------------
     //TPZCompMesh *cmesh = CreateCompMesh(gmesh, fInputFile, 0, matIDpostProcess);
-    TPZCompMesh *cmesh_mult = CreateCompMesh(gmesh, fInputFile, 1, matIDpostProcess);
+    TPZCompMesh *cmesh_mult = CreateCompMesh(gmesh, fInputFile, matIDpostProcess);
     //fInputFile = json::parse(filejson3d,nullptr,true,true,true); 
     //TPZCompMesh *cmesh_mult = CreateCompMesh3D(gmesh3D, fInputFile, 1, matIDpostProcess);
     PrintCompMesh(cmesh_mult);
@@ -62,27 +60,6 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
     PrintCompMesh(cmesh_mult);
     //PrintGeoMesh(gmesh);
     //PrintGeoMesh(gmesh3D);
-    
-
-    // int64_t nels = gmesh->NElements();
-    // int64_t nelsH1 = cmesh->NElements();
-    // TPZVec<TPZCompEl*> celH1(nels, nullptr); 
-    // TPZVec<TPZCompEl*> celHyb(nels, nullptr);
-    // TPZSolutionMatrix &solMat = cmesh->ElementSolution();
-    // solMat.Redim(nelsH1,1);
-    // GetCompEls(gmesh, cmesh, cmesh_mult, celH1, celHyb, matIDvolels);
-    // TPZVec<STATE> error = ComputeError(celH1, celHyb, solMat);
-    // outfile << cmesh_mult->NEquations() << "\t" << error[0] << std::endl;
-    // TPZVec<STATE> energy = ComputeError(celH1, celHyb, solMat);
-    // outfile << cmesh_mult->NEquations() << "\t" << energy[0] << "\t" << energy[1] << std::endl;
-
-    // {
-    //     const std::string plotfile = fMeshName + "_H1";
-    //     constexpr int vtkRes{0};
-    //     TPZManVector<std::string, 3> fields = {"Displacement", "Pressure", "SigmaX", "SigmaY", "TauXY", "EstimatedError"};
-    //     auto vtk = TPZVTKGenerator(cmesh, fields, plotfile, vtkRes);
-    //     vtk.Do();
-    // }
 
     std::set<int> line = {202};
 
@@ -103,17 +80,37 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfile) {
             vtk.SetStep(step);
             vtk.Do();
         }
+
+        int64_t nelsHyb = cmesh_mult->NElements();
+        TPZStack<TPZCompEl*> celHyb(nelsHyb, nullptr);
+        TPZSolutionMatrix &solMat = cmesh_mult->ElementSolution();
+        solMat.Redim(nelsHyb,1);
+        GetCompEls(gmesh, cmesh_mult, celHyb, matIDvolEls);
+        TPZVec<STATE> energy = ComputeError(celHyb, solMat);
+        // outfileEnergy << cmesh_mult->NEquations() << "\t" << energy[0] << "\t" << energy[1] << std::endl;
+        outfileEnergy << step << "\t" << energy[1] << std::endl;
+
         LinePlot(gmesh, cmesh_mult, matIDpostProcess, matIDvolEls, postProcSol);
         //FailureSearch(gmesh, cmesh_mult, matIDpostProcess, matIDvolEls, postProcSol);
-        outfile << "{";
+        outfilePostProc << "{";
         for(auto& sol : postProcSol){
-            outfile << "{" << sol.first << "," << sol.second << "},\n";
+            outfilePostProc << "{" << sol.first << "," << sol.second << "},\n";
         }
-        outfile << "}";
+        outfilePostProc << "}";
+
         ApplyPreStress(cmesh_mult, fInputFile, step+1);
         ApplyFaultCohesion(cmesh_mult, fInputFile, matIDpostProcess, step+1);
         SetAnalysis(AnHyb, cmesh_mult);
     }
+
+    int64_t nelsHyb = cmesh_mult->NElements();
+    TPZStack<TPZCompEl*> celHyb(nelsHyb, nullptr);
+    TPZSolutionMatrix &solMat = cmesh_mult->ElementSolution();
+    solMat.Redim(nelsHyb,1);
+    GetCompEls(gmesh, cmesh_mult, celHyb, matIDvolEls);
+    TPZVec<STATE> energy = ComputeError(celHyb, solMat);
+    // outfileEnergy << cmesh_mult->NEquations() << "\t" << energy[0] << "\t" << energy[1] << std::endl;
+    outfileEnergy << fNSteps << "\t" << energy[1] << std::endl;
 
     {
         const std::string plotfile = fMeshName + "_Hybrid";
@@ -146,12 +143,12 @@ int main() {
 
     gRefDBase.InitializeRefPatterns(2);
     
-    //std::ofstream fileEnergy("energy.txt", std::ios::app);
-    std::ofstream fileEnergy("linePostProc.txt", std::ios::out);
-    fileEnergy << "\nnEq " << " Error" << std::endl;
-    //fileEnergy << "\nnEq " << " EnergyH1" << " EnergyHyb" << std::endl;
+    std::ofstream fileEnergy("energy.txt", std::ios::out);
+    std::ofstream filePostProc("linePostProc.txt", std::ios::out);
+    fileEnergy << "Step\t" << "Energy" << std::endl;
+    filePostProc << "Fault State" << std::endl;
     int refMax = 0;
     for(int ref = 0; ref <= refMax; ref++)
-        PrimalElasticity2D(ref, fileEnergy);
+        PrimalElasticity2D(ref, fileEnergy, filePostProc);
     return 0;
 }

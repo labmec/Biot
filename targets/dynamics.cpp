@@ -1,19 +1,24 @@
 #include "DynamicProblem.h"
 #include "sources.h"
 
-//TODO Maybe post-process of step 0 is wrong, recalculate displacement?
+//TODO NEXT STEPS
+//TODO Clean up code
+//TODO Build work flow, what is needed to run a simulation, features and limitations
+//TODO Implement modal analysis here
 //TODO Performe free dynamic response test (structure that is loaded and then released)
-//TODO write some prints throughout the code to clarify the point where it is
-//TODO Calculate the time spent in Assemble and Solving and other points of interest 
-//TODO Implement non-condensed Newmark
-//TODO Implement condensed Newmark static condensation at each time step.
-//TODO Newmark schemes for the LM directly
+//TODO Energy computation 
 //TODO Check stability, energy, equilibrium, constraint satisfied 
+//TODO Perfome memories checks. How to do it for specific operations?
+//TODO Add damping
+//TODO Tests with fault release
+//TODO Check if the current implementation holds for fault 
+//TODO How to couple quasi-static to dynamic?
 
 void myLoadFunc(const TPZVec<REAL> &x, STATE time, TPZVec<STATE> &res);
 void ReleaseLoad(const TPZVec<REAL> &x, STATE time, TPZVec<STATE> &res);
 void myLoadFuncBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TPZFMatrix<REAL> &matVal);
 void ReleaseLoadBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TPZFMatrix<REAL> &matVal);
+void initialDispFunc(TPZCompMesh* cmesh, TPZFMatrix<STATE> &res);
 void PermuteSystem(TPZCompMesh* cmesh);
 
 int main(int argc, char* argv[]) {
@@ -43,7 +48,7 @@ int main(int argc, char* argv[]) {
 
 //-------------------------------- Computational Mesh ---------------------------------------
     //mySimulation.SetLoadFunction(myLoadFunc); // Assigning loaded static initial state
-    mySimulation.SetLoadFunctionBC(myLoadFuncBC);
+    //mySimulation.SetLoadFunctionBC(myLoadFuncBC);
     TPZCompMesh *cmesh_mult = mySimulation.CreateCompMesh();
     PrintCompMesh(cmesh_mult);
 
@@ -52,14 +57,22 @@ int main(int argc, char* argv[]) {
     PrintCompMesh(cmesh_mult);
     PrintGeoMesh(gmesh);
 
-    const REAL fTimeStep = fInputFile["Simulation"]["TimeStep"];
-    const REAL fNSteps = fInputFile["Simulation"]["NumSteps"];
+    REAL fTimeStep = fInputFile["Simulation"]["TimeStep"];
+    REAL fNSteps = fInputFile["Simulation"]["NumSteps"];
     mySimulation.SetTimeStep(fTimeStep); 
     mySimulation.SetNumSteps(fNSteps);
-    PermuteSystem(cmesh_mult);
+    //PermuteSystem(cmesh_mult); //! Works only with Rigid-Body Space
     mySimulation.SolveStaticProblem();
 
-    PermuteSystem(cmesh_mult);
+    // Condensed system: no permutation and no second analysis (the steps below are for the full system)
+    if(mySimulation.IsCondensed()){
+        // U0 (with the physical lambda0), V0, A0 and the factored effective system K + c0 M
+        mySimulation.Initialize();
+        mySimulation.NewmarkMethod();
+        return 0;
+    }
+
+    PermuteSystem(cmesh_mult); //! See if this is necessary still
     // The mesh now contains the static state in the new ordering.
     TPZFMatrix<STATE> permutedStaticSolution = cmesh_mult->Solution();
     TPZLinearAnalysis *AnHyb2 = mySimulation.SetAnalysis();
@@ -67,7 +80,7 @@ int main(int argc, char* argv[]) {
     AnHyb2->LoadSolution(permutedStaticSolution);
 
     //mySimulation.SetLoadFunction(ReleaseLoad);  // Release load 
-    mySimulation.SetLoadFunctionBC(ReleaseLoadBC); 
+    //mySimulation.SetLoadFunctionBC(ReleaseLoadBC); 
     mySimulation.Initialize();
     mySimulation.NewmarkMethod();
 
@@ -91,21 +104,6 @@ void ReleaseLoad(const TPZVec<REAL> &x, STATE time, TPZVec<STATE> &res){
     res.Fill(0.);
 };
 
-// load that smoothly ramps to its final traction
-// void myLoadFuncBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TPZFMatrix<REAL> &matVal){
-
-//     const REAL tractionMagnitude = 1.; // Force per unit area.
-//     const REAL rampTime = 0.1;
-//     const REAL pi = std::acos(-1.);
-
-//     const REAL t = time;
-//     const REAL ramp = t < rampTime ? 0.5 * (1. - std::cos(pi * t / rampTime)) : 1.;
-
-//     rhsVal.Fill(0.);
-//     rhsVal[0] = 0.0;
-//     rhsVal[1] = -tractionMagnitude * ramp;
-// };
-
 void myLoadFuncBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TPZFMatrix<REAL> &matVal){
 
     const REAL amplitude = 1.0; // load MPa
@@ -123,6 +121,79 @@ void ReleaseLoadBC(const TPZVec<REAL> &loc, STATE time, TPZVec<REAL> &rhsVal, TP
 
     matVal.Zero();
     rhsVal.Fill(0.);
+};
+
+void initialDispFunc(TPZCompMesh* cmesh, TPZFMatrix<STATE> &res){ //TODO CHECK
+
+    const REAL amplitude = 0.01; //m
+    const REAL length = 1.0; //m
+    const REAL pi = std::acos(-1.);
+    const REAL omega = pi / (2 * length);
+
+    auto u0 = [=](REAL x) {
+        return amplitude * std::sin(pi*x/(2.0*length));
+    };
+
+    res.Redim(cmesh->Solution().Rows(), 1);
+    res.Zero();
+
+    for (TPZCompEl *compEl : cmesh->ElementVec()) {
+
+        if (!compEl || compEl->Dimension() != 1) continue;
+
+        auto *el = dynamic_cast<TPZInterpolationSpace *>(compEl);
+        if (!el) DebugStop();
+
+        const int n = el->NShapeF();
+
+        TPZFMatrix<STATE> Phis(n, n, 0.0);
+        TPZFMatrix<STATE> values(n, 1, 0.0);
+
+        TPZFMatrix<REAL> phi, dphi;
+        TPZManVector<REAL, 3> qsi(1, 0.0);
+        TPZManVector<REAL, 3> x(3, 0.0);
+
+        for (int k = 0; k < n; k++) {
+            qsi[0] = -std::cos(pi*k/(n - 1)); // Chebyshev–Lobatto points
+
+            el->Reference()->X(qsi, x);  // Reference point -> physical point
+            el->Shape(qsi, phi, dphi);   // Evaluate every shape function
+
+            values(k, 0) = u0(x[0]);
+
+            for (int j = 0; j < n; j++) {
+                Phis(k, j) = phi(j, 0);
+            }
+        }
+
+        TPZFMatrix<STATE> coeffs = values;
+        Phis.SolveDirect(coeffs, ELU); // Solving U0 = coeffs Phi
+
+        // mapping element-local coefficients through its connects
+        int localShape = 0;
+
+        for (int ic = 0; ic < el->NConnects(); ic++) {
+            const TPZConnect &connect = el->Connect(ic);
+
+            if (connect.NShape() == 0) continue;
+
+            int nshape = connect.NShape();
+
+            // Preconditions for this scalar, uncondensed H1 example.
+            if (connect.IsCondensed() || connect.SequenceNumber() < 0|| connect.HasDependency()) DebugStop();
+
+            const int64_t firstEq = cmesh->Block().Position(connect.SequenceNumber());
+
+            int64_t blockSize = cmesh->Block().Size(connect.SequenceNumber());
+
+
+            for (int j = firstEq; j < firstEq + connect.NShape(); j++) {
+                res(j, 0) = coeffs(localShape, 0);
+                localShape++;
+            }
+
+        }
+    }
 };
 
 void PermuteSystem(TPZCompMesh* cmesh){

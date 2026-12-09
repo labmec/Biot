@@ -1,0 +1,109 @@
+{
+  "MeshName" : "Test-Fault-Zone",
+  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/Embedded-WeakZone.msh", 
+  "Simulation" : {
+    "ApproximationType" : 1, // Classic H1: 0, Hybrid H1: 1
+    "Steps" : 1,
+    "PostProcFault" : 1, // All Lagrange els: 0, Only Fault els: 1
+    "pOrder" : 2,
+    "internalOrder" : 2
+  },
+  "Dimension": 2,
+  "Resolution": 1,
+  "nLayers" : 3,
+  "DomainData" : [
+    {
+      "Name" : "domain",
+      "matId" : 1,
+      "Young" : 5.0,
+      "Poisson" : 0.25,
+      "Density" : 2700,
+      "PreStress" : [10.0, 5.0, 0.0], //stress_xx, stress_yy, stress_xy
+      "StepStress" : [0.0, 0.0, 0.0]
+    },
+    {
+      "Name" : "Fault_zone", 
+      "matId" : 201,
+      "faultId" : 101,
+      "Young" : 5.0,
+      "Poisson" : 0.25,
+      "Density" : 2700,
+      "PreStress" : [10.0, 5.0, 0.0], //stress_xx, stress_yy, stress_xy
+      "StepStress" : [0.0, 0.0, 0.0]
+    }
+  ],
+  "FaultData" : [
+    {
+      "Name" : "Fault",
+      "matId" : 101,
+      "Cohesion" : 0.0,
+      "Friction" : 25.0, //Degrees
+      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Stiff" : [0.0, 1.0e8] //kn, kt
+    }
+  ],
+  "InSitu_Stress" : {
+    "Sigma_v" : 0.0, // MPa/km
+    "Sigma_H" : 0.0, //0.01582
+    "Sigma_h" : 0.0,
+    "Pore-Pressure" : 0.0
+  },
+  "BCs": [
+    {
+      "Name" : "left",
+      "Dim" : 1,
+      "matId" : 10,
+      "Type" : 2, //Dirichlet: 0, Neumann: 1, Mixed: 2
+      "normal" : [-1.0, 0.0],
+      "Value1" : [[1.0e11, 0.0],[0.0, 0.0]], //constrained in x-direction
+      "Value2" : [0.0, 0.0], 
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    },
+    {
+      "Name" : "bottom",
+      "Dim" : 1,
+      "matId" : 7,
+      "Type" : 2, 
+      "normal" : [0.0, -1.0],
+      "Value1" : [[0.0, 0.0],[0.0, 1.0e11]], //constrained in y-direction
+      "Value2" : [0.0, 0.0],
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0 
+    },
+    {
+      "Name" : "right",
+      "Dim" : 1,
+      "matId" : 12,
+      "Type" : 2, 
+      "normal" : [1.0, 0.0],
+      "Value1" : [[1.0e11, 0.0],[0.0, 0.0]], //constrained in x-direction
+      "Value2" : [0.0, 0.0],
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    },
+    {
+      "Name" : "top",
+      "Dim" : 1,
+      "matId" : 13,
+      "Type" : 2, 
+      "normal" : [0.0, 1.0],
+      "Value1" : [[0.0, 0.0],[0.0, 1.0e11]], //constrained in y-direction
+      "Value2" : [0.0, 0.0],
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    }
+    // {
+    //   "Name" : "dxy",
+    //   "Dim" : 0,
+    //   "matId" : 14,
+    //   "Type" : 0, 
+    //   "normal" : [0.0, 1.0],
+    //   "Value1" : [[0.0, 0.0],[0.0, 1.0e11]], //constrained in y-direction
+    //   "Value2" : [0.0, 0.0],
+    //   "ForcingFunction" : 0,
+    //   "HybridizeBC" : 0
+    // }
+  ]
+}
