@@ -1,0 +1,131 @@
+// Example input of the DYNAMIC problem: every key the dynamic targets read, explained, with notes for the 1D bar.
+// Comments are allowed (nlohmann::json, ignore_comments). The static problem (Main) has its own example,
+// Inputs/Example-Static-2D.json; keys present in both files are explained with the same text there and here.
+// Problem: the 2D elastic bar of Meshes/Bar2D.geo (L = 1, H = 0.25), fixed at x = 0, free elsewhere, vibrating in its
+// first axial mode; full hybrid H1 + Newmark, one period. Run: build/targets/DynamicsBar2D Inputs/Example-Dynamic-2D.json
+// [nx] or Scripts/dynamicBar2D.sh Inputs/Example-Dynamic-2D.json 4 8.
+// Who reads it (all through DynamicSimulation, sources/DynamicProblem.cpp):
+//   Dynamics      targets/dynamics.cpp, 2D dynamic problem; Dynamics <input.json>
+//   Dynamics1D    targets/dynamics1D.cpp, 1D bar, first mode; see the "1D" notes (Inputs/Dynamic-LongBar.json)
+//   DynamicsBar2D targets/dynamicsBar2D.cpp, 2D bar, first mode
+// Outputs, in the current folder: <MeshName>.<step>.vtk and the files of the output keys (<MeshName>_Energy.txt,
+// _Probes.txt, _Nodes.txt). Dynamics1D appends -p<p>-nel<N> to MeshName; DynamicsBar2D with an nx argument appends
+// -p<p>i<i>-nx<nx>.
+// "required" = the reader stops (exception or DebugStop) without it; otherwise the default is given.
+{
+  "MeshName" : "Example-Dynamic-2D", // required. Prefix of the output files (see the header)
+  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/Bar2D-nx4.msh", // required in 2D/3D: full
+                             // path of the Gmsh .msh file (not a folder). Dynamics1D ignores it (builds its own mesh);
+                             // DynamicsBar2D with an nx argument uses Bar2D-nx<nx>.msh in the same folder instead
+  "Dimension" : 2,           // required. 1 (Dynamics1D), 2 (Main, Dynamics, DynamicsBar2D) or 3 (static 3D,
+                             // CreateCompMesh3D; not called by any target at the moment)
+  "Resolution" : 1,          // required. VTK subdivision level of each element (0 = none, 1, 2, ...)
+  "Simulation" : {
+    // ---- Discretization ----
+    "ApproximationType" : 1, // required. 0 = classic H1; 1 = hybrid H1 (broken u + Lagrange multipliers (tractions)
+                             // on the element interfaces). Main works with the hybrid only and always condenses it
+    "pOrder" : 2,            // required. Polynomial order: H1 = order of u; hybrid = order of the interface spaces,
+                             // u reaches pOrder + internalOrder. H1 p4 = hybrid p2 + i2. Overridden by -p of the scripts
+    "internalOrder" : 2,     // required. Extra internal order of u, hybrid only: H1 forces 0 (NeoPZ); the 2D hybrid
+                             // needs >= 2 (DynamicsBar2D stops otherwise). Overridden by -i of Scripts/dynamicBar2D.sh
+    "Condensed" : false,     // hybrid only (default false). true = static condensation with rigid-body spaces
+                             // (global: multipliers + element averages) for the RK4 scheme, in progress; Newmark then
+                             // stops (Initialize). false = full hybrid system, used by Newmark
+    "LumpedMass" : false,    // H1 only (default false; the hybrid stops if true). true = row-sum lumped mass
+    "PlaneStrain" : false,   // 2D, H1 and hybrid (default false). false = plane stress (sigma_zz = 0); true = plane
+                             // strain (eps_zz = 0, sigma_zz = nu (sigma_xx + sigma_yy)). 1D (Dynamics1D) and 3D ignore it
+    "SolveStaticProblem" : false, // default false. true = solve the static problem first and write <MeshName>_Static
+                             // VTK; H1 also uses it as u0. Not together with InitialConditionFunc
+
+    // ---- Time integration (Newmark beta = 1/4, gamma = 1/2) ----
+    "TimeStep" : 0.0002,     // required. dt (s). Here T/2000 for the first mode, T = 0.4 s
+    "NumSteps" : 2000,       // required. Number of steps; simulated time = NumSteps * TimeStep
+
+    // ---- Initial condition ----
+    "InitialConditionFunc" : true, // default false. true = u0 (and v0) from the driver's functions
+                             // (SetInitialDisplacementFunction / SetInitialVelocityFunction, projected); false = u0 = 0,
+                             // or the static solution with SolveStaticProblem. Without a v0 function, v0 = 0.
+                             // Dynamics sets no function: true stops there
+    "ProjectionType" : "Element", // H1 with InitialConditionFunc (default "Element"). "Element" = element-wise H1
+                             // projection (ProjectFunctionH1); "Global" = global L2 projection. The hybrid ignores it
+    "ModePhaseDeg" : 0,      // Dynamics1D and DynamicsBar2D only (default 0). Phase phi (degrees) of the first mode
+                             // u = A sin(kx) cos(wt + phi): 0 = starts at rest from the mode shape (v0 = 0); 90 = starts
+                             // undeformed with the maximum velocity
+
+    // ---- Outputs (VTK of every step is always written) ----
+    "EnergyAnalysis" : true, // default false. <MeshName>_Energy.txt: kinetic, strain and total energy, external work,
+                             // balance, and the errors against the exact solution when the driver sets one
+    "Probes" : [[1.0, 0.125], [0.5, 0.125]], // default: absent = no probes (an empty list stops). Points [x], [x, y] or
+                             // [x, y, z]; <MeshName>_Probes.txt: u, v, a (and the exact u, v) at each point per step
+    "NodalOutput" : true,    // default false. <MeshName>_Nodes.txt: u_h and the exact u at every corner node, per step
+    "PZLog" : false          // default true. NeoPZ debug logging: true = LOG/ folder with debug files (GBs on fine
+                             // meshes); false = warnings and errors to the console only. Read by Dynamics1D and
+                             // DynamicsBar2D; Dynamics always logs
+  },
+  "InSitu_Stress" : {        // required. Constant body force per volume (MPa/m); ignored in 1D (Dynamics1D):
+    "Sigma_v" : 0.0,         // f_y = Sigma_v + Pore-Pressure (vertical gradient, e.g. -rho g)
+    "Sigma_H" : 0.0,         // f_x
+    "Pore-Pressure" : 0.0    // added to f_y; Main also gives it to the fault materials (pore pressure on the faults)
+  },
+  "DomainData" : [           // required. One entry per volume region (Gmsh physical group of dimension "Dimension")
+    {
+      "Name" : "domain",     // required. Gmsh physical name of the region
+      "matId" : 1,           // required. Material id given to its elements (unique; see enum MatID in sources/sources.h
+                             // for ids already in use). Dynamics1D builds its own mesh: volume 1, BCs 2 (left), 3 (right)
+      "Young" : 100.0,       // required. Young's modulus E (MPa)
+      "Poisson" : 0.0,       // required. Poisson's ratio nu (2D: see "PlaneStrain"). The first-mode exact
+                             // solution of DynamicsBar2D needs nu = 0
+      "Density" : 1.0,       // required. Mass density rho (dynamic mass; Main reads it but does not use it)
+      "PreStress" : [0.0, 0.0, 0.0] // required. Initial stress [sigma_xx, sigma_yy, sigma_xy] (MPa): added to the
+                             // computed stress and acting as a constant load. 1D uses the first entry only
+      // "SectionArea" : 1.0 // required in 1D (Dynamics1D): cross-section area A of the bar (EA, rho A); 2D: unused
+    }
+  ],
+  "BCs" : [                  // required. One entry per boundary region (Gmsh physical group)
+    {
+      "Name" : "left",       // required. Gmsh physical name
+      "Dim" : 1,             // required. Dimension of the boundary elements: 1 = lines (2D), 0 = points (1D), 2 = faces (3D)
+      "matId" : 4,           // required. Material id of the boundary elements (unique)
+      "Type" : 0,            // required. 0 = Dirichlet (u = Value2; penalty in H1, multiplier when hybridized);
+                             // 1 = Neumann (traction = Value2); 2 = Mixed / spring (traction = Value2 - Value1 u, e.g.
+                             // Value1 = [[1e9, 0], [0, 0]] restrains u_x only). NeoPZ TPZElasticity2D also has 3
+                             // (directional null Dirichlet), 4 (stress tensor Value1 times the normal), 5 (normal
+                             // pressure); not used in this project
+      "Value1" : [[0.0, 0.0], [0.0, 0.0]], // optional (default zeros): Dim x Dim matrix, the spring of Type 2
+      "Value2" : [0.0, 0.0], // required: prescribed vector (displacement for Type 0, traction for Types 1 and 2);
+                             // 3 entries in 3D
+      "ForcingFunction" : 0, // required. 1 = Value2 replaced by a function: the driver's SetLoadFunctionBC(x, t) in the
+                             // dynamic targets, inSituStressBC (sources.cpp) in Main; 0 = constant Value2
+      "HybridizeBC" : 1      // required. Hybrid only: 1 = the BC acts through boundary multipliers (lambda on the
+                             // boundary, as on the interior faces; needed for the element and face energy balance on
+                             // a Dirichlet edge); 0 = applied directly on u. H1 ignores it
+    },
+    {
+      "Name" : "right",
+      "Dim" : 1,
+      "matId" : 5,
+      "Type" : 1,
+      "Value2" : [0.0, 0.0], // traction free
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    },
+    {
+      "Name" : "top",
+      "Dim" : 1,
+      "matId" : 6,
+      "Type" : 1,
+      "Value2" : [0.0, 0.0], // traction free
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    },
+    {
+      "Name" : "bottom",
+      "Dim" : 1,
+      "matId" : 7,
+      "Type" : 1,
+      "Value2" : [0.0, 0.0], // traction free
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    }
+  ]
+}

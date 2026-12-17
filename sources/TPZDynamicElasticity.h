@@ -3,8 +3,15 @@
 
 #include "Elasticity/TPZElasticity2D.h"
 #include "TPZElasticity1D.h"
-#include "InitialConditions.h"
+#include <functional>
 #include <type_traits>
+
+/**
+ * @brief Quantity that a projected function represents. It sets the Dirichlet value of the projection:
+ * the prescribed displacement u_D(0) for EDisplacement, 0 for EVelocity (constant Dirichlet values only).
+ * Declared outside the template so the 1D and 2D materials share one type.
+ */
+enum class ProjectionTarget {EDisplacement, EVelocity};
 
 /**
  * @brief Elastodynamics wrapper around a static H1 elasticity material (1D bar or 2D).
@@ -26,9 +33,8 @@ public:
 
     enum class AssemblyMode {EStiff, EMass, EProjection};
 
-    using ProjectionFunction = InitialConditions::InitialFunction;
-
-    using ProjectionTarget = InitialConditions::ProjectionTarget;
+    // w(x): fills w (one entry per component) at the point x
+    using ProjectionFunction = std::function<void(const TPZVec<REAL> &x, TPZVec<STATE> &w)>;
 
     // Enable this constructor only when the selected static material is exactly TPZElasticity2D
     template<class T = TElasticity, std::enable_if_t<std::is_same_v<T, TPZElasticity2D>, int> = 0>
@@ -67,6 +73,9 @@ public:
 
     STATE GetDensity() const { return fDensity; }
 
+    /** @brief rho (2D) or rho*A (1D): the mass per unit of the element measure */
+    STATE MassDensity() const;
+
     /** @brief In EMass mode, add the Dirichlet penalty (BC types 0 and, in 2D, 3) to the mass matrix */
     void SetUseMassBCPenalty(bool enable) { fUseMassBCPenalty = enable; }
 
@@ -94,9 +103,6 @@ private:
 
     // EProjection boundary conditions: Dirichlet penalties (types 0 and, in 2D, 3) with the target's rhs
     void ContributeProjectionBC(const TPZMaterialDataT<STATE> &data, REAL weight, TPZFMatrix<STATE> &ek, TPZFMatrix<STATE> &ef, TPZBndCondT<STATE> &bc);
-
-    // rho (2D) or rho*A (1D): the mass per unit of the element measure
-    STATE MassDensity() const;
 
     // Adds factor * Phi Phi^T to ek (consistent mass pattern)
     void AddConsistentMass(const TPZFMatrix<REAL> &phi, STATE factor, TPZFMatrix<STATE> &ek) const;

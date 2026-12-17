@@ -1,23 +1,25 @@
 {
   "MeshName" : "Dynamic-LongBar-1D",
-  // "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/beam.msh", 
   "Resolution": 1,
   "Simulation" : {
-    "ApproximationType" : 0, // Classic H1: 0, Hybrid H1: 1
+    "ApproximationType" : 0,
+    "Condensed" : false,
     "SolveStaticProblem" : false,
-    "InitialConditionFunc" : true, 
-    "TimeStep" : 0.002, //dt
-    "NumSteps" : 200, //number of iterations //? make it (tf - ti)/dt
+    "InitialConditionFunc" : true,
+    "ModePhaseDeg" : 0,
+    "Probes" : [[1.0], [0.5]], // the tip and the midpoint
+    "NodalOutput" : true,
+    "PZLog" : false,
+    "TimeStep" : 0.0002, // dt = T/2000, so the Newmark time error stays below the mesh error (p = 2, up to 32 elements)
+    "NumSteps" : 2000, // one period of the first mode, T = 4L/c = 0.4 s (c = sqrt(E/rho) = 10)
     "pOrder" : 2,
-    "internalOrder" : 0
+    "internalOrder" : 0,
+    "EnergyAnalysis" : true,
+    "LumpedMass" : false,
+    "PlaneStrain" : false,
+    "ProjectionType" : "Element"
   },
   "Dimension": 1,
-  // Used when "InitialConditionFunc" is true; projected (rho-weighted L2) onto the H1 space.
-  // Types: Zero, Constant, SineMode, Sine, Gaussian (see sources/InitialConditions.h)
-  "InitialConditions" : {
-    "Displacement" : { "Type" : "SineMode", "Amplitude" : 0.01, "Mode" : 1 }  // 0.01 sin(pi x / 2L), L = bar length
-    // "Velocity" : { "Type" : "Zero" }
-  },
   "DomainData" : [
     {
       "Name" : "domain",
@@ -26,19 +28,22 @@
       "Poisson" : 0.3,
       "Density" : 1.0, // Mkg/m3
       "SectionArea" : 2.0,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0]
     }
   ],
+  "InSitu_Stress" : {
+    "Sigma_v" : 0.0,
+    "Sigma_H" : 0.0,
+    "Pore-Pressure" : 0.0
+  },
   "BCs": [
     {
       "Name" : "left",
       "Dim" : 0,
       "matId" : 2, //! It has to be 2
-      "Type" : 0, //Dirichlet: 0, Neumann: 1, Mixed: 2
-      "normal" : [-1.0, 0.0],
-      "Value1" : [[1.0e11, 0.0],[0.0, 0.0]], //constrained in x-direction
-      "Value2" : [0.0, 0.0], 
+      "Type" : 0,
+      "Value1" : [[1.0e11, 0.0],[0.0, 0.0]],
+      "Value2" : [0.0, 0.0],
       "ForcingFunction" : 0,
       "HybridizeBC" : 0
     },
@@ -46,9 +51,8 @@
       "Name" : "right",
       "Dim" : 0,
       "matId" : 3, //! It has to be 3
-      "Type" : 1, 
-      "normal" : [1.0, 0.0],
-      "Value1" : [[1.0e11, 0.0],[0.0, 0.0]], //constrained in x-direction
+      "Type" : 1,
+      "Value1" : [[1.0e11, 0.0],[0.0, 0.0]],
       "Value2" : [0.0, 0.0],
       "ForcingFunction" : 0,
       "HybridizeBC" : 0

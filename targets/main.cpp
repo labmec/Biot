@@ -1,16 +1,17 @@
 #include "sources.h"
 
-void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstream &outfilePostProc) {
+void PrimalElasticity2D(int refLevel, const std::string &inputPath, std::ofstream &outfileEnergy, std::ofstream &outfilePostProc) {
 
 #ifdef PZ_LOG
     TPZLogger::InitializePZLOG();
 #endif
 
-    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test1.json");
-    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test2.json");
-    //std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test-FaultRegion.json");
-    std::ifstream filejson("/home/marina/programming/Biot-Research/Biot/Inputs/Test-FaultEmbedded.json");
-    std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Test-3Layers-3d.json");
+    std::ifstream filejson(inputPath);
+    if (!filejson) {
+        std::cerr << "Main: cannot open the input file " << inputPath << std::endl;
+        DebugStop();
+    }
+    std::ifstream filejson3d("/home/marina/programming/Biot-Research/Biot/Inputs/Ex5-3d.json");
 
     json fInputFile = json::parse(filejson,nullptr,true,true,true); 
 
@@ -51,7 +52,8 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstrea
     PrintCompMesh(cmesh_mult);
 
     //SetAnalysis(AnH1, cmesh);
-    SetAnalysis(AnHyb, cmesh_mult);
+    std::ofstream fileFaultEnergy(fMeshName + "_FaultEnergy.txt", std::ios::out);
+    SolveFaultProblem(AnHyb, cmesh_mult, 0, fileFaultEnergy);
 
     //--------------------------------- Post-Process / Error Estimation  --------------------------------------------
     std::map<REAL, TPZVec<REAL>> postProcSol;
@@ -75,7 +77,7 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstrea
         {
             const std::string plotfile = fSigTSigN;
             constexpr int vtkRes{3};
-            TPZManVector<std::string, 10> fields = {"SigN", "SigT", "SigT_SigN", "SlipTendency"};
+            TPZManVector<std::string, 10> fields = {"SigN", "SigT", "SigT_SigN", "SlipTendency", "SigNEff", "CFF", "Sliding", "SlipT", "SlipN"};
             auto vtk = TPZVTKGenerator(cmesh_mult, matIDpostProcess, fields, plotfile, vtkRes);
             vtk.SetStep(step);
             vtk.Do();
@@ -99,8 +101,7 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstrea
         outfilePostProc << "}";
 
         ApplyPreStress(cmesh_mult, fInputFile, step+1);
-        ApplyFaultCohesion(cmesh_mult, fInputFile, matIDpostProcess, step+1);
-        SetAnalysis(AnHyb, cmesh_mult);
+        SolveFaultProblem(AnHyb, cmesh_mult, step+1, fileFaultEnergy);
     }
 
     int64_t nelsHyb = cmesh_mult->NElements();
@@ -123,7 +124,7 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstrea
     {
         const std::string plotfile = fSigTSigN;
         constexpr int vtkRes{2};
-        TPZManVector<std::string, 10> fields = {"SigN", "SigT", "SigT_SigN", "SlipTendency"};
+        TPZManVector<std::string, 10> fields = {"SigN", "SigT", "SigT_SigN", "SlipTendency", "SigNEff", "CFF", "Sliding", "SlipT", "SlipN"};
         auto vtk = TPZVTKGenerator(cmesh_mult, matIDpostProcess, fields, plotfile, vtkRes);
         vtk.SetStep(fNSteps);
         vtk.Do();
@@ -135,7 +136,11 @@ void PrimalElasticity2D(int refLevel, std::ofstream &outfileEnergy, std::ofstrea
 }
 
 
-int main() {
+// Main [input.json]: static fault problem; default input Inputs/Test-FaultEmbedded.json
+int main(int argc, char **argv) {
+
+    const std::string inputPath = (argc > 1) ? argv[1]
+        : "/home/marina/programming/Biot-Research/Biot/Inputs/Test-FaultEmbedded.json";
 
 #ifdef PZ_LOG
     TPZLogger::InitializePZLOG();
@@ -149,6 +154,6 @@ int main() {
     filePostProc << "Fault State" << std::endl;
     int refMax = 0;
     for(int ref = 0; ref <= refMax; ref++)
-        PrimalElasticity2D(ref, fileEnergy, filePostProc);
+        PrimalElasticity2D(ref, inputPath, fileEnergy, filePostProc);
     return 0;
 }

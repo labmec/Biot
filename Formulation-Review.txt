@@ -1,0 +1,1688 @@
+Formulation review notes (Biot project)
+  Sections 1-14: RK4 on the statically condensed hybrid system (initial condition,
+                 formulation, plan and step-by-step checks).
+  Section 15:    local energy conservation of the full hybrid system with Newmark.
+  Section 16:    pre-stress, pore pressure and effective stress in 2D elasticity.
+  Section 17:    static fault problem (Main): activation, sliding and energy release (17.9).
+
+===================================================================================
+Review of CalculateInitialCondition (sources/DynamicProblem.cpp:1122) - 2026-12-10
+===================================================================================
+
+Short answer: I agree with the idea. The code doesn't do it yet, and it won't compile.
+
+
+1. My understanding of the formulation (please confirm)
+--------------------------------------------------------
+After condensation, the global unknowns are lambda and r (the rigid-body averages).
+The condensed system is
+
+    A lambda + B r = F(t)          (constraint block)
+    M_r r'' - B^T lambda = f_r(t)  (mean momentum)
+
+Differentiating the first block in time and taking y = [lambda ; r'] gives the
+first-order system that ComputeStages integrates:
+
+    [A 0 ; 0 M_r] y' = [F' ; f_r] - [0 B ; -B^T 0] y
+
+So fMassMatrix = blockdiag(A, M_r), and fStiffMatrix is the coupling matrix.
+
+
+2. Why I agree
+--------------
+Differentiating the constraint only keeps A lambda + B r = F true if it already
+holds at t = 0. The derivative form can't see a constant offset. So lambda_0 has
+to come from the original, undifferentiated block:
+
+    A lambda_0 = F(0) - B r_0
+
+That is what the comment says. The other half of y_0 is r'_0, the rigid-body
+average of v_0. Even with a consistent start, RK4's truncation error will make
+A lambda + B r - F drift slowly. Printing that residual now and then would be a
+cheap check.
+
+
+3. Problems in the current code
+-------------------------------
+a) fCopleMatrix doesn't exist (line 1133). It isn't declared anywhere, so this
+   won't compile.
+
+b) Wrong vector size. fDisplacement is the full vector (all equations, internal
+   u and g included), but B only acts on r. The comment "must be converted to
+   its average values" is right, and the code doesn't do it yet. If u_0 was
+   projected on the hybrid mesh with the rigid-body constraint, r_0 is already
+   in the r slots of fDisplacement. EquationSpaceMap marks those slots as
+   space 3.
+
+c) It solves the wrong system. fAnalysis->Assemble() followed by
+   fAnalysis->Solve() solves the whole condensed matrix, in whatever assembly
+   mode the materials are in. It does not solve with A alone; the "set solver
+   matrix to be A" step is missing. Assembling also rebuilds the element
+   matrices and the solver matrix as a side effect.
+
+d) fLoadVector may not be F(0). It holds whatever was assembled last, and it
+   might not even have the size of the global system. It should be assembled
+   at t = 0.
+
+e) The r slots would hold the wrong thing. RungeKutta4th reads y_0 from
+   fAnalysis->Solution(). After the solve, the lambda slots are fine, but the
+   r slots must hold r'_0, not r_0 or a value from the solve.
+
+f) LoadSolution() isn't needed here. It rebuilds the internal dofs from the
+   element right-hand side of the last assembly (the pitfall noted in
+   CLAUDE.md). The RK loop only needs the global y_0, so this can wait for the
+   post-processing work.
+
+g) Wasted copy. Bu = fDisplacement copies the full vector just to use it as
+   output.
+
+
+4. A simpler way, using what's already there
+--------------------------------------------
+If M is block-diagonal as above (no lambda-r' coupling), there's no need to
+extract A or B:
+
+- B r_0: compute fStiffMatrix * [0 ; r_0]. Its lambda rows are B r_0 and its
+  r rows are 0, so you don't need a separate coupling matrix.
+
+- lambda_0: build the right-hand side [F(0) - B r_0 ; 0] (lambda rows only,
+  zeros in the r rows). Solve it with fMassFactored, the factorization
+  ComputeStages already uses. Because M is block-diagonal, the lambda part of
+  the result is exactly A^-1 (F(0) - B r_0).
+
+- y_0: lambda slots = lambda_0, r slots = r'_0 (the averages of v_0). Write it
+  to fAnalysis->Solution() for the RK loop to pick up.
+
+This needs one load assembly at t = 0 and reuses the mass factorization, with
+no new matrices and no reassembly.
+
+
+5. Something this exposed in ComputeStages
+------------------------------------------
+If the first block really is differentiated, its lambda rows need F'(t), not
+F(t). Right now ComputeStages passes the assembled F to every row. With a
+constant load, F' = 0 in the lambda rows. Otherwise you need the time
+derivative of the constraint's right-hand side, while the r rows keep f_r(t).
+
+Open question: do the lambda rows of the formulation carry F or F'?
+
+
+===================================================================================
+Update 2026-12-11: formulation fixed, mean displacement in the state, RK4 plan
+===================================================================================
+
+Sections 1-5 above were written before the formulation was fixed. The notation
+below replaces theirs (there r and B were used with other meanings). The open
+question of section 5 is answered in section 6: the lambda rows carry F_lambda'.
+
+
+6. The formulation (as stated on 2026-12-11)
+--------------------------------------------
+Global unknowns of the condensed mesh: lambda (interface tractions) and umean
+(the rigid-body coefficients r of each element: mean u_x, mean u_y, rotation).
+The inertia of u_h is replaced by the inertia of its rigid-body part umean, so
+the internal dofs (u, g) carry no inertia and are condensed exactly from the
+static element matrix. With the general right-hand side:
+
+    [0 0] [lambda'']   [A  B^T] [lambda]   [F_lambda(t)]
+    [0 M] [umean'' ] + [-B  0 ] [umean ] = [Fmean(t)   ]
+
+F_lambda = lambda rows of the condensed load vector. It holds the loads on the
+internal dofs brought over by condensation (f_lambda - K_li K_ii^-1 f_i) and the
+prescribed data on the lambda rows (hybridized Dirichlet values). Fmean = r rows
+of the condensed load vector: the resultant force and moment of the element
+loads. F_lambda = 0 only with no internal loads and homogeneous hybridized BCs
+(this is the case of Bar2D, free vibration).
+
+Differentiating the first block in time (vmean = umean'):
+
+    [A 0] [lambda']   [0   B^T] [lambda]   [F_lambda'(t)]
+    [0 M] [vmean' ] + [-B  0  ] [vmean ] = [Fmean(t)    ]
+
+Initial lambda, from the UNdifferentiated first block at t = 0:
+
+    A lambda_0 = F_lambda(0) - B^T umean_0
+
+So there is a right-hand side in general. If F_lambda is constant but not
+zero, it still enters lambda_0, while the lambda rows of the RK4 stages get
+F_lambda' = 0.
+
+The initial mean acceleration is NOT a separate initial condition. The state
+is y = [lambda ; vmean]; its initial value is [lambda_0 ; vmean_0]. The mean
+acceleration at t = 0 is the vmean part of y'(0),
+amean_0 = M^-1 (Fmean(0) + B lambda_0), which is exactly what the first slope
+k1 computes. It is only needed as output.
+
+Only umean_0 enters from the given u_h(0). The part of u_h that is not rigid
+has no inertia in this model: it is determined by lambda, umean and the loads.
+So the u_h rebuilt at t = 0 generally differs from the projected u_0. That is a
+property of the model, not a bug, and it matters when comparing with Newmark.
+
+
+7. Why umean has to be added to the state
+-----------------------------------------
+RK4 only advances what is in the state vector. With y = [lambda ; vmean], each
+step gives lambda_n and vmean_n, but never umean_n: differentiating the
+constraint removed umean from the equations, and only its derivative vmean is
+left. umean_n is still needed:
+  - for post-processing (displacements, VTK, probes),
+  - for the drift check: A lambda_n + B^T umean_n - F_lambda(t_n) should stay
+    close to zero,
+  - to rebuild u_h from the condensed unknowns.
+
+The fix: make the state longer, with umean as a third block, and add the
+trivial equation umean' = vmean:
+
+    [A 0 0] [lambda']   [0   B^T  0] [lambda]   [F_lambda']
+    [0 M 0] [vmean' ] + [-B  0    0] [vmean ] = [Fmean    ]
+    [0 0 I] [umean' ]   [0  -I    0] [umean ]   [0        ]
+
+The third row reads umean' - vmean = 0. Nothing else changes: umean does not
+feed back into lambda or vmean (its column in the coupling matrix is zero), so
+RK4 just carries it along. Its initial value is umean_0, which is needed
+anyway to compute lambda_0.
+
+In practice the identity block need not be stored. With the stage states
+    Y1 = y_n,  Y2 = y_n + h/2 k1,  Y3 = y_n + h/2 k2,  Y4 = y_n + h k3
+(ComputeStages already builds them), the umean update is
+
+    umean_n+1 = umean_n + h/6 (V1 + 2 V2 + 2 V3 + V4),   Vi = vmean part of Yi
+
+Why not compute umean afterwards?
+  - Trapezoidal rule, umean_n+1 = umean_n + h/2 (vmean_n + vmean_n+1): only
+    second order, so umean would lose RK4's fourth order. The update above uses
+    vmean at all four stages and keeps it fourth order.
+  - From the constraint, B^T umean = F_lambda - A lambda: it uses the very
+    equation whose drift we want to measure, so the drift check would always
+    pass and tell us nothing.
+
+
+8. What is needed to run RK4 on this formulation and compare it with Newmark
+---------------------------------------------------------------------------
+Current state of the code (2026-12-11):
+  - ComputeStages and RungeKutta4th exist: they build, have never run, and have
+    not been checked.
+  - CalculateInitialCondition does not compile (fCopleMatrix).
+  - Initialize() calls DebugStop() for the condensed mesh (InitializeCondensed
+    was removed).
+  - Nothing assembles fMassMatrix / fStiffMatrix for this formulation.
+  - No driver calls RungeKutta4th.
+  - The condensed mesh already has rigid-body spaces and KeepMatrix(true)
+    (CreateCompMesh, DynamicProblem.cpp:201 and :302).
+
+A. Formulation choices (decide first)
+  A1. Sign convention. NeoPZ assembles the condensed matrix symmetric:
+      [A B^T; B 0], so its dynamic system is M umean'' + B lambda = Fmean. The
+      form above, with -B, is that system with its FIRST row negated
+      (A -> -A, B^T -> -B^T, F_lambda -> -F_lambda). Both work for RK4. The
+      two options:
+        - NeoPZ sign. The coupling [0 B^T; B 0] is symmetric, so it can stay
+          in symmetric sparse storage. Mass blockdiag(A, M) is symmetric
+          INDEFINITE (A negative definite is expected): factor it with the
+          saddle-point Pardiso settings and the inertia check we already
+          have. Energy = 1/2 vmean^T M vmean - 1/2 lambda^T A lambda.
+        - Negated first row (the form above). The mass blockdiag(-A, M) is
+          SPD (Cholesky), but the coupling [0 -B^T; B 0] is skew, so it needs
+          nonsymmetric storage, or B stored alone and applied twice.
+  A2. "Differentiation" is purely algebraic. A and B are constant in time
+      (linear elasticity, fixed mesh, no slipping faults), so
+      d/dt(A lambda + B^T umean) = A lambda' + B^T vmean. In code it means only:
+      (a) rearranging blocks of the one condensed matrix into mass and
+      coupling, (b) supplying F_lambda'(t), and (c) taking lambda_0 from the
+      undifferentiated equation.
+  A3. Supplying F_lambda'(t). Options:
+        (a) Assume F_lambda constant and check it (enough for Bar2D, free
+            vibration). Stop with an error if a time-dependent load is set.
+        (b) The driver also gives the time derivatives of its load functions.
+        (c) Finite differences, which add an O(delta^2) error. Not
+            recommended.
+      Start with (a).
+
+B. Matrices
+  B1. Equation masks: which global (condensed) equations are lambda and which
+      are r. EquationSpaceMap gives the space of each full equation, and the
+      global equations come first in the full vector. A small helper that
+      returns the lambda and r index sets of the global equations.
+  B2. One assembly of the condensed mesh in EStiff mode gives
+      K_c = [A B^T; B 0]. Check: its r-r block is zero. Rigid motions have no
+      strain energy, so condensing (u, g) must give a zero r-r block. This
+      verifies the theory on the real matrices.
+  B3. M (the mean mass, r-r block) is NEW. Per element, M_e = rho G_e with
+          G_e = int psi_i . psi_j dOmega,
+          psi = (1,0), (0,1), (-(y-yc), x-xc)
+      This is exactly the rigcouple matrix of TPZHybridElasticity2D::Contribute
+      (neopz, Material/Elasticity/TPZHybridElasticity2D.cpp ~line 131), with
+      xc = datavec[2].XCenter, so it uses the same definition of r as the
+      constraint. It cannot come from condensing an element matrix that has
+      mass only in the r rows (the internal block would be singular).
+      Assemble it with our own element loop and scatter it to the r equations,
+      like L2Projection does. Check: the translational entries add up to the
+      total mass rho |Omega|.
+  B4. fMassMatrix = blockdiag(A, M) and fStiffMatrix = coupling block, built
+      from K_c with the masks (copy, zero the unwanted blocks, add M), with
+      the signs of A1. Things to check:
+        - the matrix type that results;
+        - the decomposition ComputeStages uses (ELU on a Clone); a symmetric
+          sparse Pardiso matrix needs ELDLt;
+        - if indefinite: ConfigureSaddlePointSolver before factoring and
+          CheckSaddlePointFactorization after (positive = r equations,
+          negative = lambda equations).
+      Also check that A is invertible. This depends on the lambda order
+      relative to the u order; the inertia shows it.
+  B5. Storing umean: it is not a mesh equation. Recommended: y = [lambda ;
+      vmean] stays a vector of global equations, and umean is a second vector
+      of the same size with only its r slots used, updated with the formula
+      of section 7.
+
+C. Initial conditions (rewrite of CalculateInitialCondition)
+  C1. umean_0 = rigid-body projection of u_0, element by element:
+          umean_0,e = G_e^-1 int psi . u_0 dOmega
+      This is the same definition of r as the constraint in Contribute, so it
+      is exactly the r the mesh would give for u_0. It needs no global solve,
+      works directly on the condensed mesh, and does not depend on how u_h(0)
+      is projected. (Alternative: EProjection on a full hybrid mesh, then read
+      its r slots. That gives the same values when rho is constant per element,
+      because the u space contains the rigid modes, but costs a second mesh.)
+  C2. vmean_0 the same way from v_0 (zero when no v_0 function is set). This
+      also covers the hybrid v_0 projection that is still missing.
+  C3. F(0): SetCurrentTime(0), AssembleResidual -> F_lambda(0), Fmean(0).
+  C4. lambda_0: right-hand side [F_lambda(0) - B^T umean_0 ; 0] (zeros in the
+      r rows), solved with fMassFactored. Because the mass is block-diagonal,
+      its lambda part is exactly A^-1 (F_lambda(0) - B^T umean_0). B^T umean_0
+      = lambda rows of fStiffMatrix * [0 ; umean_0] (mind the sign of A1).
+  C5. y_0 = [lambda_0 ; vmean_0], umean stored separately. Check: residual
+      of A lambda_0 + B^T umean_0 - F_lambda(0) relative to its terms.
+  C6. No LoadSolution here (pitfall in CLAUDE.md) and no initial
+      acceleration solve (section 6).
+
+D. RK4 loop
+  D1. ComputeStages: the right-hand side must be [F_lambda'(t) ; Fmean(t)].
+      Today it passes the whole assembled F to every row, which is only
+      correct while F_lambda = 0.
+  D2. umean update from the stage states (section 7). ComputeStages builds the
+      Yi but does not return them; either return them or do the update
+      inside.
+  D3. RungeKutta4th sets fAnalysis->Solution() = y_n. The r slots of y hold
+      vmean, not umean, so this vector must never go into LoadSolution
+      (see E1).
+  D4. Stability: RK4 is explicit, stable for h w_max <= 2*sqrt(2) ~ 2.83 on
+      the imaginary axis. w_max^2 = largest eigenvalue of
+      Kmean r = w^2 M r, Kmean = -B A^-1 B^T (NeoPZ sign). Estimate it by
+      power iteration (each product is one solve with A), print h w_max at the
+      start, and stop or warn above 2.8. Newmark (beta = 1/4) is
+      unconditionally stable, so equal-dt comparisons are limited by this.
+  D5. Initialization path for RK4 on the condensed mesh: matrices (B), ICs (C),
+      output files, probes. It must not disturb the parked condensed Newmark
+      path (Initialize() still has its DebugStop branch).
+  D6. Input flag, e.g. "Simulation":{"TimeIntegrator": "Newmark" | "RK4"},
+      default "Newmark" so old inputs keep working. RK4 requires
+      ApproximationType = 1 and Condensed = true; RungeKutta4th already checks
+      the latter.
+  D7. Driver: dynamicsBar2D.cpp only calls Initialize + NewmarkMethod; add the
+      RK4 branch. New input Inputs/Dynamic-Bar2D-RK4.json (Dynamic-Bar2D.json
+      with Condensed = true and the flag).
+  D8. Note: the loadAt lambda of ComputeStages assembles last at t_n + h, so
+      after a step the element right-hand sides belong to t_n+1. E1 relies on
+      that; better to reassemble explicitly than to depend on it.
+
+E. Post-processing
+  E1. Rebuilding u_h at t_n:
+        - global vector x = [lambda_n ; umean_n];
+        - AssembleResidual at t_n (current internal f_i);
+        - fAnalysis->Solution() = x, then LoadSolution, which gives
+          u_int = K_ii^-1 (f_i - K_ie x);
+        - the full vector is fCmesh->Solution(); copy it into fDisplacement.
+      Then SaveResults, PostProcessTimeStep (its fCondensed branch already
+      copies fDisplacement with SetFullSolution) and the VTK output work as
+      they are.
+  E2. Velocity and acceleration (decide). The model only has the rigid
+      velocity of each element as a dof. Options:
+        (a) rigid field only, psi . vmean per element (it carries the model's
+            kinetic energy);
+        (b) the time derivative of the reconstruction of E1, using
+            x' = [lambda' ; vmean] (lambda' = lambda part of the slope) and
+            f_i'(t). LoadSolution uses the stored f_i, so this is only correct
+            as is when f_i is constant and zero (Bar2D).
+      (b) is the field comparable to Newmark's v_h at the probes.
+      Acceleration: the vmean part of the slope at y_n+1, which is k1 of the
+      next step, so it can be reused without an extra solve.
+  E3. DisplacementFieldMesh, IntegrateVolumeFields, ComputeEnergy,
+      ComputeEnergyError and WriteProbes are restricted to H1 and the full
+      hybrid system (DisplacementFieldMesh DebugStops for the condensed mesh,
+      DynamicProblem.cpp:1685). Extend them to the condensed mesh: once the
+      full vector is rebuilt it is the same meshvec[1]. Check that
+      SetFullSolution / TransferMultiphysicsSolution behave on the condensed
+      mesh.
+  E4. Energy of the model: E = 1/2 vmean^T M vmean - 1/2 lambda^T A lambda
+      (NeoPZ sign). It is conserved for F = 0, up to RK4's dissipation. Two
+      checks:
+        - -1/2 lambda^T A lambda must equal the strain energy of the rebuilt
+          u_h (ComputeEnergy) when F_lambda = 0;
+        - the kinetic part 1/2 vmean^T M vmean is only the rigid part. It is
+          NOT 1/2 int rho |v_h|^2, which is Newmark's kinetic energy.
+      With loads, the external work is int vmean^T Fmean dt -
+      int lambda^T F_lambda' dt.
+  E5. Per-step diagnostics: constraint drift
+      |A lambda + B^T umean - F_lambda| (relative to |B^T umean|), and the
+      energy.
+  E6. Same output files and format as Newmark (Solution / Velocity /
+      Acceleration txt, probes, energy), so Scripts/ can plot both.
+
+F. Comparison with Newmark (what differs and how to separate it)
+  F1. Three differences:
+        (i)   spatial model: rigid-body inertia only here, consistent mass in
+              the full Newmark;
+        (ii)  time integrator: RK4 is order 4 and slightly dissipative;
+              Newmark is order 2, energy-conserving, with a period error;
+        (iii) initial state: section 6, last paragraph.
+  F2. Time order: RK4 with dt, dt/2, dt/4 against a fine-dt RK4 run of the
+      same model. Expect order 4; the full Newmark gives order 2.
+  F3. Spatial model: the frequency of the first mode. Get it from the probe
+      signal or from Kmean r = w^2 M r, and compare it with the exact w and
+      with the full hybrid w_h, on nx4..32.
+  F4. Bar2D against the exact solution: ComputeEnergyError and the probes, for
+      both methods on the same mesh. Pick dt so that the time error is well
+      below the spatial error.
+  F5. RK4 energy: the amplification on the imaginary axis is
+      |R(iz)|^2 = 1 - z^6/72 + z^8/576 with z = h w, so the energy decays by
+      about z^6/72 per step. Use this to check the measured decay.
+  F6. Cost: per step, 4 solves with A (lambda size) against one solve of the
+      full system. Also the stability limit of D4.
+
+Suggested order (one step per request, each with its check):
+   1. Decide A1, A3 and E2.
+   2. B1 + B2: masks and K_c. Check that r-r = 0 and look at the inertia of A.
+   3. B3: M. Check the total mass.
+   4. B4: fMassMatrix / fStiffMatrix. Check the factorization and inertia.
+   5. C: rewrite CalculateInitialCondition. Check the residual of C5.
+   6. D1 + D2: right-hand side of the stages and the umean update.
+   7. D4: stability estimate.
+   8. E1: rebuild u_h. Check the r slots against umean, and look at u_h(0)
+      against the projection of u_0.
+   9. E4 + E5: energy and drift. Free-vibration check of energy conservation.
+  10. D5-D7: flag, initialization, driver, input. First full Bar2D run.
+  11. E2 + E3 + E6: velocity, acceleration, probes, errors.
+  12. F: comparison studies.
+
+
+9. Decisions (2026-12-11) - step 1 of the plan
+----------------------------------------------
+A1. NeoPZ symmetric form:
+
+        [A 0] [lambda']   [0 B^T] [lambda]   [F_lambda'(t)]
+        [0 M] [vmean' ] + [B  0 ] [vmean ] = [Fmean(t)    ],    umean' = vmean
+
+        A lambda_0 = F_lambda(0) - B^T umean_0
+
+    - The coupling [0 B^T; B 0] is symmetric and keeps symmetric sparse
+      storage.
+    - The mass blockdiag(A, M) is symmetric indefinite (A < 0 expected). It
+      needs ConfigureSaddlePointSolver and an inertia check: + for the r
+      equations, - for the lambda equations.
+    - ComputeStages must factor with ELDLt (today it uses ELU).
+    - Energy: E = 1/2 vmean^T M vmean - 1/2 lambda^T A lambda.
+    - Sections 6-8 were written with the other sign (-B in the second row).
+      Where they differ, this section wins.
+A3. F_lambda is assumed constant in time. The lambda rows of the stage
+    right-hand side are zero; only Fmean(t) is assembled at each stage.
+    F_lambda(0) still enters lambda_0. Add a check that stops if F_lambda at
+    a stage time differs from F_lambda(0).
+E2. Velocity = time derivative of the reconstructed u_h. The reconstruction
+    is affine in x = [lambda ; umean]:
+        u_int = K_ii^-1 f_i - K_ii^-1 K_ie x,
+    so with constant loads
+        v_h = rebuild(x') - rebuild(0),   x' = [lambda' ; vmean],
+        lambda' = -A^-1 B^T vmean.
+    The subtraction removes the K_ii^-1 f_i that LoadSolution adds; both
+    rebuilds use the same element right-hand side.
+    Proposed for the acceleration, not decided yet:
+        x'' = [lambda'' ; vmean'],  vmean' = M^-1 (Fmean - B lambda),
+        lambda'' = -A^-1 B^T vmean'.
+
+
+10. Step 2 - condensed matrix K_c and its checks (2026-12-11)
+-------------------------------------------------------------
+Added in sources/DynamicProblem.{h,cpp}:
+  - GlobalEquationSpaces(space): the space of each global equation of the
+    condensed mesh, 0 = lambda, 3 = r. Built from EquationSpaceMap. It stops
+    if a global equation belongs to another space, or if the global equations
+    are not the first ones of the full vector.
+  - AssembleCondensedStiffness(): one assembly in EStiff mode. It keeps a
+    copy of K_c = [A B^T; B 0] in fCondensedStiffness, for step 4.
+  - CheckCondensedStiffness(): prints
+      (1) max |r-r block|, relative to the scale of Kmean,
+          max|B|^2 / max|A|. It must be round-off: rigid motions have no
+          strain energy;
+      (2) the Pardiso inertia of blockdiag(A, I). Expected -nLambda +nR,
+          with no perturbed pivots: A is negative definite and invertible;
+      (3) the Pardiso inertia of K_c. Expected the same: then, by
+          Sylvester, Kmean = -B A^-1 B^T is positive definite, so the mean
+          model has no zero-frequency modes.
+  - A static helper, ForEachStoredEntry: it visits the stored entries of a
+    TPZSYsmpMatrix (or of a dense matrix). Step 4 will reuse it to build the
+    block matrices.
+  - targets/dynamicsBar2D.cpp: with "Condensed" = true it runs only these
+    checks and returns.
+
+Results (Bar2D, Condensed = true, p = 2, internalOrder = 2):
+
+  mesh  eqs (lambda, r)    max|r-r| rel.  blockdiag(A,I) inertia   K_c inertia (Pardiso)
+  nx4     36 (24, 12)      2.9e-16        +12 -24, 0 pert.  OK     +12 -24, 0 pert.    OK
+  nx8    192 (144, 48)     3.4e-16        +48 -144, 0 pert. OK     +48 -144, 2 pert.   WARNING
+  nx16   864 (672, 192)    5.5e-16        +192 -672, 0 pert. OK    +192 -672, 3 pert.  WARNING
+  nx32  3648 (2880, 768)   6.3e-16        +768 -2880, 0 pert. OK   +787 -2861, 15 pert. WARNING
+
+  - The r-r block vanishes to round-off on every mesh.
+  - A is negative definite and invertible on every mesh, with a clean
+    factorization.
+  - K_c: Pardiso perturbs pivots from nx8 on, and on nx32 its inertia is
+    wrong. An independent check (K_c dumped by a scratch driver, dense
+    eigenvalues with NumPy) shows the MATRIX is fine:
+
+      mesh  eig(A)                 rank(B)   eig(Kmean)            K_c inertia  cond(K_c)
+      nx4   [-4.3e-2, -4.4e-4]     12/12     [6.8e-2, 1.07e+3]     +12 -24      8.1e3
+      nx8   [-4.8e-2, -2.5e-4]     48/48     [1.7e-2, 1.56e+3]     +48 -144     1.8e4
+      nx32  [-5.1e-2, -2.1e-4]     768/768   [1.0e-3, 1.89e+3]     +768 -2880   2.6e4
+
+    So Kmean = -B A^-1 B^T is positive definite (the mean model has no
+    zero-frequency modes), and K_c has exactly the expected inertia. The wrong
+    count comes from the Pardiso factorization of K_c with our saddle-point
+    settings. Those settings were verified only on the FULL hybrid system.
+    K_c has a different structure: a dense A block and a zero r-r block.
+  - RK4 never factors K_c. It factors only blockdiag(A, M), which has the
+    same structure as blockdiag(A, I), whose factorization was clean on every
+    mesh. A parked condensed Newmark would factor K_c + c0 M, so this matters
+    there, not for RK4.
+  - Check (3) was REMOVED on 2026-12-11, at the user's request. It gave
+    false warnings. CheckCondensedStiffness now does (1) and (2) only.
+    Positive definiteness of Kmean will show up again in step 7, through
+    the frequency estimate. After the removal: nx4 and nx32 both print OK.
+
+Build note: DynamicProblem.cpp:1133 (fCopleMatrix, in the user's
+CalculateInitialCondition) was commented out, with the user's permission, so
+the project builds. Step 5 rewrites that function.
+
+
+11. Step 3 - mean (rigid-body) mass M (2026-12-11)
+--------------------------------------------------
+What M is: per element,
+    M_e = rho G_e,   G_e = int psi_i . psi_j dOmega,
+    psi = (1,0), (0,1), (-(y-yc), x-xc)
+
+    M_e = [ m  0  -S_y ; 0  m  S_x ; -S_y  S_x  J ]
+
+    m = rho |Omega_e|                         (element mass)
+    S_x = rho int (x-xc), S_y = rho int (y-yc) (first moments; zero when x_c
+                                              is the area centroid)
+    J = rho int |x-xc|^2                      (polar moment)
+
+It is block-diagonal, one 3x3 block per element: each element is a rigid
+body. It is NOT row-sum lumping of the consistent mass. It is the consistent
+mass restricted to the rigid modes (M_e = R^T M_u R, since the u space
+contains them), so the rigid-body kinetic energy 1/2 r'^T M_e r' is exact,
+including the rotary inertia. The constraint defines r by the unweighted L2
+projection onto psi. With rho constant per element, T = T_rigid + T_fluct
+holds exactly, and the model drops T_fluct ("consistent rigid-body mass", as
+in rigid-body-spring / discrete-element models). The effect on frequencies has
+no fixed sign: less kinetic energy pushes them up, while the condensed
+(relaxed) fluctuation lowers the stiffness. Study F3 measures the net effect.
+
+Added in sources/DynamicProblem.{h,cpp}:
+  - AssembleMeanMass(): for each volume element (found inside the condensed
+    groups with GetCompElList), CalcStiff in EStiff mode, then
+    G_e = -(g-r block) of the element matrix. This is exactly the
+    rigid-body constraint of TPZHybridElasticity2D::Contribute: same x_c
+    (datavec[2].XCenter), same integration rule. rho comes from
+    TPZDynamicHybridElasticity2D::MassDensity().
+    It stores fMeanMassBlocks: per element, its 3 global r equations and M_e.
+    It checks that every r equation belongs to exactly one block.
+  - Printed checks: total mass sum m_e against rho |Omega| from the geometry;
+    symmetry of M_e and of the g-r / r-g blocks; translational block = m I;
+    first moments |S| / (m h); J against rho a b (a^2 + b^2)/12 for
+    rectangular elements.
+  - targets/dynamicsBar2D.cpp (Condensed = true) now also calls
+    AssembleMeanMass.
+
+Results (Bar2D, rho = 1, Omega = 1 x 0.25):
+
+  mesh  blocks  r eqs    total mass (rel. diff)  sym.  m I   |S|/(m h)  J rel. err (rectangles)
+  nx4     4      12/12   0.25 (2.2e-16)          0     0     7.9e-13    9.4e-12 (4/4)
+  nx8    16      48/48   0.25 (2.2e-16)          0     0     4.0e-13    5.6e-12 (16/16)
+  nx16   64     192/192  0.25 (1.1e-16)          0     0     2.0e-13    2.8e-12 (64/64)
+  nx32  256     768/768  0.25 (0)                0     0     1.0e-13    1.4e-12 (256/256)
+
+All OK. J and S are not at round-off level, because Gmsh writes the
+transfinite nodes with ~1e-12 absolute noise (e.g. 0.2499999999994109): the
+elements are rectangles only to ~1e-11. So the rectangle test and the J check
+use a 1e-9 tolerance; the other checks use 1e-12. The step-2 checks still pass.
+
+Step 3 REDONE (2026-12-11, user's request): M is built at element level
+------------------------------------------------------------------------
+The user asked for M to be built in the material, like the other modes. A
+mass-only mode would fail: the internal (u, g) block would be zero and the
+condensation would break down. But EStiff + rho G in the r-r block works:
+r is external, and an addition that touches only external equations passes
+through the condensation unchanged, S(K + E) = S(K) + E. (The CLAUDE.md
+warning is about c M, which touches the internal dofs.) Since the r-r block
+of K_c is zero, ONE assembly gives all three blocks:
+
+        [A  B^T]
+        [B  M  ]
+
+Changes:
+  - TPZDynamicHybridElasticity2D: new mode EStiffMeanMass
+      volume: EStiff + ContributeMeanMass, which adds weight rho psi_i.psi_j
+              at each integration point, with the same x and x_c
+              (datavec[2].XCenter) as the rigid-body coupling;
+      boundary conditions and rhs: as EStiff.
+    The other modes are unchanged.
+  - DynamicSimulation::AssembleCondensedMeanSystem(): one assembly in that
+    mode -> fCondensedMeanSystem = [A B^T; B M]. It leaves the materials in
+    EStiff mode.
+  - DynamicSimulation::CheckMeanMass(): the step-3 checks, now read from the
+    r-r block of that matrix. The r of each element is found through its
+    connect in meshvec[3] (connect ic -> multiphysics connect firstR + ic).
+  - Removed: AssembleMeanMass (the element loop), MeanMassBlock and
+    fMeanMassBlocks. The step-2 functions (AssembleCondensedStiffness,
+    CheckCondensedStiffness) are still there.
+
+One-time cross-check, before removing the loop (all meshes):
+    [A B^T; B M] - K_c - blockdiag(0, M_loop):  A block 0, B block 0,
+                                                r-r <= 1.1e-16 (rel.)
+    So the two routes agree, and the element-level M equals the loop's M up
+    to round-off.
+
+One difference from the loop: the assembled r-r block is M PLUS the r-r
+round-off of the condensed stiffness (its exact value is zero; step 2
+measured |r-r| ~ 3-6e-14). That round-off does not shrink with the element
+mass (m ~ h^2), so relative to m it grows: ~5e-13 on nx4, ~1e-10 on nx32.
+Physically negligible (a relative mass change of 1e-10), but it is not pure
+M. The checks of M therefore use the tolerance
+    1e-12 + delta / min m,   delta = 100 eps max|B|^2/max|A|
+(from the same matrix). J keeps the 1e-9 tolerance (Gmsh node noise).
+
+Results (all OK):
+
+  mesh  tol      total mass rel.  m I       |S|/(m h)  J rel. err (rect.)
+  nx4   3.7e-11  2.6e-14          4.9e-13   6.3e-13    1.1e-11 (4/4)
+  nx8   1.5e-10  5.3e-13          3.9e-12   1.2e-12    1.1e-11 (16/16)
+  nx16  5.8e-10  1.2e-12          1.9e-11   7.0e-12    3.5e-11 (64/64)
+  nx32  2.3e-09  1.9e-12          9.5e-11   3.2e-11    1.5e-10 (256/256)
+
+Step-2 checks unchanged (all OK). Regression: the full hybrid Newmark run of
+Inputs/Dynamic-Bar2D.json (nx4) gives the same values as before: balance
+~5e-14, error 3.487e-6 at t = 0 and 5.167e-4 at the end.
+
+For step 4: fMassMatrix = blockdiag(A, M) and fStiffMatrix = [0 B^T; B 0]
+are both masked copies of fCondensedMeanSystem. A separate K_c assembly is
+not needed for that.
+
+Step-2 diagnostics removed (2026-12-11, user's request)
+-------------------------------------------------------
+Removed: AssembleCondensedStiffness, CheckCondensedStiffness and
+fCondensedStiffness. The [A B^T; B M] assembly of step 3 replaces them. Kept
+(still used): GlobalEquationSpaces and ForEachStoredEntry. The Bar2D driver
+(Condensed = true) now runs AssembleCondensedMeanSystem + CheckMeanMass only.
+The step-2 results in section 10 stay as a record. The CheckMeanMass
+tolerance still uses the r-r round-off measured there. After the removal:
+builds without warnings; nx4 and nx32 print OK.
+
+
+12. Step 4 - RK4 mass and coupling matrices (2026-12-11)
+--------------------------------------------------------
+Decisions:
+  (1) The mass is factored once, outside ComputeStages.
+  (2) A new small function checks the inertia (CheckSaddlePointFactorization
+      is unchanged).
+  (3) [A B^T; B M] is not kept after use.
+
+Added / changed in sources/DynamicProblem.{h,cpp}:
+  - BuildRK4Matrices(): masked copies of fCondensedMeanSystem:
+        fMassMatrix  = blockdiag(A, M)   (lambda-r entries zeroed)
+        fStiffMatrix = [0 B^T; B 0]      (lambda-lambda and r-r entries
+                                          zeroed; this also drops the r-r
+                                          stiffness round-off)
+    Same symmetric sparse (Pardiso) pattern; the zeroed entries stay stored.
+    Then fMassFactored = a copy of fMassMatrix, with
+    ConfigureSaddlePointSolver and Decompose(ELDLt). fMassMatrix stays
+    unfactored, for products. Finally it releases fCondensedMeanSystem.
+    CheckMeanMass must run before it, since it reads that matrix.
+  - CheckCondensedMassFactorization(mat): Pardiso inertia against
+    +nR -nLambda (from GlobalEquationSpaces) and the perturbed pivots.
+  - ComputeStages: the lazy clone-and-factor branch and the
+    fMassFactoredSource member are removed. It now requires fMassFactored to
+    be factored with ELDLt (DebugStop otherwise) and solves with ELDLt
+    (it used ELU before).
+  - targets/dynamicsBar2D.cpp (Condensed = true): AssembleCondensedMeanSystem,
+    CheckMeanMass, BuildRK4Matrices.
+
+Checks (Bar2D, random vectors with a fixed seed), all OK:
+
+  mesh  eqs (lambda, r)    (mass+coupling)x vs [A B^T; B M]x   inertia                 solve residual
+  nx4     36 (24, 12)      5.2e-17                             +12 -24, 0 pert.        1.1e-15
+  nx8    192 (144, 48)     8.3e-17                             +48 -144, 0 pert.       1.8e-15
+  nx16   864 (672, 192)    7.7e-17                             +192 -672, 0 pert.      2.5e-15
+  nx32  3648 (2880, 768)   7.3e-17                             +768 -2880, 0 pert.     3.0e-15
+
+The solve residual is |blockdiag(A,M) z - y| / |y| for z = factored solve of
+a random y. The first column differs from zero only by the dropped r-r
+round-off.
+
+Regression: the full hybrid Newmark run (Inputs/Dynamic-Bar2D.json, nx4) is
+unchanged: balance -4.6e-14 relative at step 200, error 3.487e-6 at t = 0 and
+5.167e-4 at the end.
+
+Note (not changed): the analysis still holds its own assembled
+[A B^T; B M] (fAnalysis->MatrixSolver().Matrix()) after the Clone in
+AssembleCondensedMeanSystem. RK4 does not use it. Releasing it (ResetMatrix)
+would save memory; AssembleResidual does not need it.
+
+
+13. Step 5 - initial condition (2026-12-11) - implemented; one check fails
+--------------------------------------------------------------------------
+How umean_0 is computed (agreed): a new material mode, no element loop in
+DynamicSimulation.
+  - TPZDynamicHybridElasticity2D, new mode EMeanProjection:
+      element matrix as EStiffMeanMass (the condensation stays well defined);
+      rhs = int rho psi . w in the r rows ONLY (w = projection function,
+      same x and x_c as ContributeMeanMass);
+      BC: matrix as EStiff, no rhs.
+    Since the u and g rows of the rhs are zero, AssembleResidual passes the r
+    rows through the condensation unchanged:
+        b = [0 ; int rho psi . w]   (lambda rows zeroed).
+  - ProjectMean(w): the EMeanProjection assembly, then a solve with
+    fMassFactored, blockdiag(A, M) z = [0 ; b_r] -> z_r = M^-1 b_r. This is
+    the rho-weighted rigid-body projection per element. It returns zero when
+    no function is set.
+  - CalculateInitialCondition() (rewritten; the old body with fCopleMatrix is
+    gone):
+      1. umean_0 = ProjectMean(u0) -> fMeanDisplacement (new member);
+         vmean_0 = ProjectMean(v0).
+      2. F(0): SetCurrentTime(0), EStiff mode, AssembleResidual. Only the
+         lambda rows are used (F_lambda(0)).
+      3. B^T umean_0 = fStiffMatrix * [0 ; umean_0]. Then
+         lambda_0 = lambda part of
+             blockdiag(A,M)^-1 [F_lambda(0) - B^T umean_0 ; 0].
+      4. fAnalysis->Solution() = y_0 = [lambda_0 ; vmean_0].
+      No LoadSolution: the internal dofs are not touched.
+      It prints the residual |A lambda_0 + B^T umean_0 - F_lambda(0)|
+      relative to its largest term.
+  - CheckMeanProjection(exactU0, exactV0): rigid translation (1,0) ->
+    r = (1,0,0); rigid rotation theta(-y,x) -> r = (-theta yc, theta xc,
+    theta), with x_c = the mapped parametric center (also checks x_c); and
+    umean_0, vmean_0 against the driver's exact element means.
+  - MeanBlocks(): helper giving each element's geometric element and r
+    equations; CheckMeanMass now uses it too.
+  - targets/dynamicsBar2D.cpp: the condensed branch now comes after the
+    u0/v0 functions are set. It calls CalculateInitialCondition and
+    CheckMeanProjection with the exact Bar2D means, on rectangles:
+        mean of sin(kx) = (cos kx1 - cos kx2) / (k (x2 - x1)),
+        u_y = 0, rotation = 0.
+
+Results (Bar2D, phi = 45 deg, F_lambda(0) = 0):
+
+  mesh  constraint residual  translation  rotation  umean_0 vs exact  vmean_0 vs exact
+  nx4   2.0e-16  OK          4.4e-12      5.3e-12   8.2e-12           8.2e-12
+  nx8   1.4e-16  OK          6.5e-11      3.3e-11   5.6e-11           5.6e-11
+  nx16  1.9e-16  OK          6.5e-10      4.4e-10   6.5e-10           6.5e-10
+  nx32  2.1e-16  OK          4.6e-09      3.9e-09   4.1e-09           4.1e-09
+  (tolerance 1e-12: all four projection checks give WARNING)
+
+Diagnosis, confirmed with a scratch driver: the r-r block of fMassMatrix is
+M PLUS the round-off of the condensed stiffness (exact value 0, measured
+3-6e-14; the step-3 effect). The rhs int rho psi . w does not contain it, so
+rigid fields are not reproduced. The rotational inertia J shrinks like h^4,
+so the error (round-off / J) grows fast with refinement. Per element, solving
+with the r-r block as assembled gives 6.9e-12 / 6.5e-11 / 6.7e-10 / 6.1e-9
+(nx4..32), which matches the checks. With the r-r block of an EStiff
+assembly subtracted, the error is 1e-27.
+
+This also matters for the dynamics, because the same block is the RK4 mass.
+The extrapolated error would be ~1e-7 on nx64 and ~1e-6 on nx128, above the
+spatial errors (~1e-9 on nx32 for p = 4). Fix pending the user's decision.
+
+Fix applied (2026-12-11, user's decision): clean M
+---------------------------------------------------
+  - AssembleCondensedMeanSystem now assembles twice, EStiff and
+    EStiffMeanMass, and sets
+        r-r := r-r(EStiffMeanMass) - r-r(EStiff).
+    Both assemblies compute the condensed-stiffness round-off identically,
+    so the difference is the clean element-level M. The lambda blocks are
+    unchanged. Cost: one extra assembly at setup.
+  - CheckMeanMass is back to a 1e-12 tolerance (the round-off workaround is
+    removed). J keeps 1e-9 (Gmsh node noise).
+  - CheckMeanProjection now reports translations and rotation separately:
+      translations: relative to the largest mean translation, tol 1e-12;
+      rotation: as a displacement |delta r_theta| h_e, tol 1e-12 for the
+                rigid tests, 1e-9 (geometric) against the driver's exact
+                means.
+    The exact means assume perfect rectangles (zero first moments). The
+    Gmsh node noise gives |S|/(m h) ~ 1e-13, hence a spurious
+    r_theta ~ 6 (S/(m h)) r_x / h. That ratio is constant over meshes, which
+    explains the constant 7e-12 seen when the old check mixed radians with
+    displacements. A per-element debug print (removed) confirmed it: the
+    mean translations matched to 1e-16, and only r_theta differed (~1e-14).
+  - Bar2D driver: x1, x2 of the exact means are now the average x of the two
+    left / two right nodes (it made no difference; kept as the better
+    approximation).
+
+Results after the fix (all OK):
+
+  mesh  M checks (mass, m I)  constraint res.  rigid transl. / rot.   umean_0 transl. / rot. x h  (vmean_0 same)
+  nx4   2e-16, 0              2.0e-16          2e-43 / 4e-16          5.0e-16 / 1.6e-12
+  nx8   0, 0                  1.7e-16          3e-41 / 2e-16          1.4e-14 / 8.6e-13
+  nx16  6e-16, 1e-16          2.0e-16          8e-41 / 6e-16          5.7e-15 / 4.6e-13
+  nx32  1e-16, 2e-16          2.0e-16          2e-16 / 5e-16          4.0e-15 / 2.3e-13
+
+Step-4 checks unchanged (inertia exact, solve residual ~1e-15). Regression:
+the full hybrid Newmark run (Dynamic-Bar2D.json, nx4) is unchanged (balance
+-4.6e-14, errors 3.487e-6 and 5.167e-4).
+
+
+14. Step 6 - the RK4 step (2026-12-11)
+--------------------------------------
+Decisions:
+  (1) umean update in closed form in RungeKutta4th; ComputeStages keeps its
+      signature.
+  (2) If F_lambda is not constant, the run stops.
+  (3) No output from RungeKutta4th until steps 8/10.
+  (4) The only check is the one-step polynomial check.
+
+Changes in sources/DynamicProblem.{h,cpp}:
+  - ComputeStages: the stage rhs is [0 ; Fmean(t)].
+      loadAt sets EStiff mode and assembles the condensed load. It zeroes
+      the lambda rows (F_lambda' = 0) after checking them against
+      fLoadLambda0 (relative 1e-12); a mismatch -> PZError + DebugStop.
+      The r rows keep the condensed load Fmean(t). The reused load
+      (fStageLoad) is the processed one.
+  - CalculateInitialCondition: stores fLoadLambda0 = [F_lambda(0) ; 0] and
+    resets fStageLoadValid.
+  - AdvanceRK4(y, umean, k1..k4), new and shared by the loop and the check:
+        umean += h vmean_n + h^2/6 (k1 + k2 + k3)   (r rows, before y changes)
+        y     += h/6 (k1 + 2 k2 + 2 k3 + k4)
+    The first line is h/6 (V1 + 2V2 + 2V3 + V4), where Vi is the vmean part
+    of the stage states yn, yn + h/2 k1, yn + h/2 k2, yn + h k3.
+  - RungeKutta4th: SaveResults / PostProcessTimeStep removed (they need the
+    full u_h vector and the output files of Initialize()). It requires
+    CalculateInitialCondition and uses AdvanceRK4.
+  - CheckRK4Step(): one step from (y_0, umean_0) with ComputeStages +
+    AdvanceRK4, compared with the degree-4 Taylor polynomial of the affine
+    system y' = L y + M^-1 F (L = -M^-1 K), which RK4 reproduces exactly when
+    the load is constant over the step:
+        y1     = y0 + h f0 + h^2/2 L f0 + h^3/6 L^2 f0 + h^4/24 L^3 f0
+        umean1 = umean0 + h vmean0 + h^2/2 [f0]_r + h^3/6 [L f0]_r
+                 + h^4/24 [L^2 f0]_r
+    with f0 = M^-1 (F(t0) - K y0). The loads at t0, t0 + h/2, t0 + h are
+    assembled independently, and the check reports "not applicable" if they
+    differ. Afterwards it restores fCurrentTime and the reused-load state.
+  - targets/dynamicsBar2D.cpp: the condensed branch also calls CheckRK4Step.
+
+Results (Bar2D, h = 0.002, phi = 45 deg; errors relative to the increment of
+the step; all OK, tolerance 1e-12):
+
+  mesh  |y1 - y0|  y: RK4 vs polynomial   |umean1 - umean0|  umean: RK4 vs polynomial
+  nx4   1.1e-2     6.4e-15                3.2e-4             1.5e-17
+  nx8   1.4e-2     8.1e-15                6.4e-4             4.0e-17
+  nx16  2.1e-2     1.6e-14                1.3e-3             7.3e-16
+  nx32  4.0e-2     1.3e-13                2.6e-3             1.3e-15
+
+The y error grows with refinement because the round-off is amplified by the
+powers of hL (|hL| grows like 1/h_mesh); it is still far below the
+tolerance. Not tested here: the F_lambda-not-constant stop, since Bar2D has
+F = 0 and decision (4) limited the checks.
+
+Regression: the full hybrid Newmark run (Dynamic-Bar2D.json, nx4) is
+unchanged (balance -4.6e-14, errors 3.487e-6 and 5.167e-4).
+
+
+===================================================================================
+Update 2026-12-14: local (element-level) energy conservation of the hybrid formulation
+===================================================================================
+
+This part is about the full (not condensed) hybrid system with Newmark. It
+records why the hybrid formulation balances energy element by element, how to
+show it numerically, and the plan for doing so. Section 15.5 adds a note on
+what to expect from RK4.
+
+
+15. Local energy conservation (full hybrid, Newmark)
+----------------------------------------------------
+
+15.1 Why it holds (semi-discrete)
+
+On each element K, the hybrid equations are, for every v in the local space V_K:
+
+    (rho u'', v)_K + a_K(u, v) - <lambda, v>_dK = (f, v)_K
+
+and the interface constraint on every face F, for every mu in the multiplier space:
+
+    <mu, [u]>_F = 0          (on the hybridized Dirichlet edge: <mu, u - g> = 0)
+
+The displacement space is broken (discontinuous between elements). So
+v = u'_h restricted to K alone is an admissible test function. In H1 it is
+not: cutting u' off at the element boundary breaks continuity. Testing with it:
+
+    d/dt [ 1/2 (rho u', u')_K + 1/2 a_K(u, u) ] = (f, u')_K + <lambda, u'>_dK
+
+The energy of one element changes only through the work of the body force and
+the power of the interface tractions on its own boundary.
+
+Per face: a face F shared by K and K' sees the same lambda from both sides,
+with opposite signs. lambda lies in the multiplier space, so the time derivative
+of the constraint gives <lambda, [u']>_F = 0. The energy that leaves K through
+F enters K' exactly. On the hybridized Dirichlet edge the power is
+<lambda, g'>, which is zero for a fixed support. Summing over the elements
+gives the global balance (_Energy.txt).
+
+15.2 After Newmark discretization (beta = 1/4, gamma = 1/2)
+
+Every u equation belongs to exactly one element (u is broken), so the element
+rows of the global system hold exactly (to solver precision) at every step:
+
+    M_K a_n + K_K u_n + (C lambda_n)_K = f_K,n
+
+C is the u-lambda coupling of the interface elements; the sign is the code's
+convention. lambda_n is in the lambda slots of fDisplacement at every step
+(lambda_0 from CalculateInitialAccelerationHybrid).
+
+Average the equations at n and n+1, multiply by Du_K = u_K,n+1 - u_K,n, and use
+the average-acceleration relations
+
+    Du = dt/2 (v_n + v_n+1),    Dv = dt/2 (a_n + a_n+1).
+
+Each term becomes an exact difference:
+
+    E_K,n+1 - E_K,n = Du_K^T fbar_K - Du_K^T (C lambdabar)_K
+    E_K = 1/2 v_K^T M_K v_K + 1/2 u_K^T K_K u_K
+    fbar = (f_n + f_n+1)/2,   lambdabar = (lambda_n + lambda_n+1)/2
+
+This is an exact discrete identity for every element and every step, not an
+approximation. Per face, lambdabar_F^T B_F Du = 0, because B u_k = g_k holds at
+both steps (g = 0 here).
+
+The identity needs the average-acceleration Newmark (beta = 1/4,
+gamma = 1/2). It also makes the same assumptions as the global balance: no
+pre-stress, consistent mass ("LumpedMass" false).
+
+15.3 Numerical checks that show it
+
+  1. Element balance: R_K,n = DE_K - W_K^f - W_K^Gamma for every element and
+     step, with W_K^Gamma = -Du_K^T (C lambdabar)_K the interface work.
+     Expected: round-off. In the first mode, energy moves along the bar and
+     between kinetic and strain, so the E_K vary noticeably and W_K^Gamma is not
+     zero: the check is not trivial.
+  2. Face conservation: W_K->F + W_K'->F = 0 on every interior face; W = 0 on
+     the Dirichlet edge (fixed support); no lambda on the free edges.
+     Expected: round-off. This is the finite-volume-like statement: what
+     leaves through a face enters the neighbour.
+  3. Physical meaning: the exact energy flux through a vertical face at x is
+     P(x, t) = -int sigma_xx v_x dy. For the first mode this is
+     -E A^2 k w H sin(kx) cos(kx) cos(wt) sin(wt) (signs still to be checked).
+     W_F / dt should converge to the exact flux with mesh refinement. This
+     shows that lambda carries the physical energy flux, not just a number
+     that happens to balance.
+  4. Contrast with H1: the element residual M_K a + K_K u - f_K is not zero,
+     and nothing splits it into face contributions. A local balance in H1
+     needs flux reconstruction (equilibrated residuals). In the hybrid it
+     comes for free.
+
+Checks 1 and 2 verify the property. Check 3 is the physically convincing one.
+
+15.4 What exists and what is missing (2026-12-14)
+
+  Exists:
+    - fDisplacement holds lambda_n at every step; Displacement-Solution.txt
+      too. fVelocity and fAcceleration have zero lambda slots.
+    - ElementEquations, EquationSpaceMap, IntegrateVolumeFields (per-point
+      fields on the displacement mesh), SetHybridAssemblyMode.
+    - In NewmarkMethod, at the external-work update, fDisplacement is still
+      u_n (with lambda_n), u_next is u_n+1, and loadPrev / fLoadVector are
+      f_n / f_n+1.
+    - Global balance about 1e-12 relative (Bar2D p2 i2, nx4-16).
+  Missing:
+    - E_K per element, the interface work per element and per face, and an
+      output file.
+    - The text files can't be post-processed offline for this: element
+      matrices and equation maps are not written.
+
+  Plan, one step per request:
+    Step 1  element balance (check 1) and its output file - DONE 2026-12-14
+            (section 15.6)
+    Step 2  per-face powers and face conservation (check 2) - DONE
+            2026-12-15 (section 15.7)
+    Step 3  comparison with the exact energy flux (check 3) - DONE
+            2026-12-15 (section 15.8)
+
+15.5 Note on RK4 (expectation, not verified)
+
+The element equations also hold in the condensed velocity-stress system, but
+classical RK4 does not conserve energy exactly. On the imaginary axis its
+stability function satisfies |R(iy)|^2 = 1 - y^6/72 + y^8/576 (y = w dt), a
+dissipation of order (w dt)^6 per step. An element balance computed from RK4
+results should therefore show a small, systematic residual instead of round-off.
+
+Per element, that residual is not pure dissipation. W_Gamma with the averaged
+lambda (lambdabar) is the exact discrete interface work only for the
+average-acceleration Newmark. For RK4 it is a trapezoidal approximation of
+int <lambda, u'> dt, with its own O(dt^3) error per step. Summed over the
+elements the interface terms still cancel exactly (B Du = 0 at both states), so
+sum_K R_K is the pure RK4 dissipation. For a clean per-element RK4 measure the
+interface work could use the RK4 stage values (weights 1/6, 1/3, 1/3, 1/6);
+decide when it comes to that.
+
+15.6 Step 1 - element energy balance (2026-12-14)
+
+Decisions (user, 2026-12-14):
+  D1 a  E_K by integration of the fields per element (IntegrateVolumeFields with
+        the element index in PointFields).
+  D2 a  interface work from the TPZMultiphysicsInterfaceElement matrices,
+        computed once and stored with their global equations (face key stored
+        for step 2).
+  D3 a  load work included: W_f,K = Du_K^T (f_n + f_n+1)/2 from the assembled
+        load vector, u rows of K.
+  D4 b  summary output only, one row per step (<MeshName>_ElementEnergy.txt);
+        maxima over the run in run.log.
+  D5 a  full hybrid only.
+  No input key: hard-coded in the driver (targets/dynamicsBar2D.cpp,
+  const bool elementEnergyBalance = true), applied when ApproximationType = 1
+  and skipped with a note for H1.
+
+Code (DynamicSimulation, section 10; see DynamicProblem-Reference.txt):
+  SetElementEnergyBalance, ElementEnergies, SetupElementBalance,
+  WriteElementBalance, ReportElementBalance; members fElementBalanceOn,
+  fEquationOwner, fInterfaceBlocks, fElementEnergyPrev, fElementBalanceStats;
+  PointFields::gelIndex. NewmarkMethod calls it where the external work is
+  updated (fDisplacement = u_n with lambda_n, u_next = u_n+1).
+
+Results (Bar2D, full hybrid p2 i2, dt 0.0002, 2000 steps, phase 0; relative to
+E0 = 1.54213e-3; maxima over all elements and steps):
+
+  mesh  elements  interface els  max|R_K|   max|W_Gamma,K|  max|sum_K W_Gamma,K|
+  nx4    4         7             2.2e-13    1.4e-3          5.4e-16
+  nx8   16        46             5.9e-14    3.8e-4          7.1e-16
+
+  - R_K is round-off, about 1e-10 of the largest interface work per step: the
+    hybrid formulation conserves energy element by element.
+  - sum_K W_Gamma,K is zero to round-off at every step: the interface work only
+    moves energy between elements (first look at check 2).
+  - sum_K E_K = E of _Energy.txt to 6.6e-15 over all steps (bookkeeping check).
+  - Interface element counts match the meshes: nx4 = 3 interior faces x 2 +
+    1 Dirichlet face; nx8 = 22 x 2 + 2.
+  - Regression: with the balance on, _Energy, _Probes, _Nodes and the three
+    solution files are byte-identical to the earlier hybrid runs (nx4, nx8).
+    H1 (nx4, p4 i0) prints "skipped", writes no balance file, and is
+    byte-identical too.
+
+For RK4 (not done): WriteElementBalance only needs two full states and the
+loads, so it does not depend on the integrator. What RK4 would need:
+  1. Full vectors (u, v, lambda, all element dofs) from the RK4 state (lambda,
+     vmean, umean). The same reconstruction is needed anyway for any RK4 output
+     (VTK, energy, probes). It must not use LoadSolution (section 4 of
+     CLAUDE.md).
+  2. Setup on the condensed mesh: the interface elements sit inside
+     TPZCondensedCompEl / TPZElementGroup and must be unwrapped. The
+     equation map must use the full numbering. IntegrateVolumeFields and
+     DisplacementFieldMesh currently stop on a condensed mesh.
+  3. Interpretation: see 15.5 (per-element R_K = dissipation + flux quadrature
+     error; sum_K R_K = dissipation).
+
+15.7 Step 2 - face energy conservation (2026-12-15)
+
+Decisions (user, 2026-12-15):
+  1 a  three columns added to <MeshName>_ElementEnergy.txt, their maxima over
+       the run in run.log; no separate per-face file.
+  2 b  no face center stored; left for step 3.
+
+What is checked. W_K->F = - Du_K^T C_K,F lambdabar_F is the work of one
+interface element (element K, face F) over a step.
+  - Interior face: W_K->F + W_K'->F = - lambdabar_F^T (C_K,F^T Du_K +
+    C_K',F^T Du_K') = 0, because the lambda_F rows (continuity of the u traces)
+    hold at both steps. What leaves K through F enters K'.
+  - Dirichlet face: W_F = - lambdabar_F^T Dg = 0 for the fixed support (g = 0).
+  - Free (Neumann) edges carry no lambda: nothing to check.
+lambda is a disconnected space (one set of equations per face; TPZH1ApproxCreator
+builds it with CreateDisconnectedElements), so the smallest lambda equation
+(faceKey) identifies the face. Setup asserts 1 or 2 interface elements per
+face, the two of an interior face on different elements with the same lambda
+equations.
+
+Code: InterfaceBlock::interiorFace; ElementBalanceStats::maxInteriorFaceSum,
+maxBoundaryFaceWork, maxFaceFlux; SetupElementBalance groups the faces;
+WriteElementBalance sums the block works per face.
+
+Results (Bar2D, full hybrid p2 i2, dt 0.0002, 2000 steps, phase 0; relative to
+E0 = 1.54213e-3; maxima over all faces and steps):
+
+  mesh  interior  Dirichlet  max|W_K->F+W_K'->F|  max|W_F,Dirichlet|  max|W_K->F|
+  nx4    3         1         3.8e-16              2.1e-26             2.0e-3
+  nx8   22         2         3.8e-16              5.4e-27             1.0e-3
+
+  - Interior face sums are round-off, about 1e-13 of the largest single face
+    flux: energy is conserved across every face, at every step.
+  - The Dirichlet face work is exactly zero in practice (~1e-26).
+  - Face counts match the meshes (nx4: 4 x 1 elements; nx8: 8 x 2).
+  - Step 1 maxima unchanged (R_K 2.2e-13 / 5.9e-14, W_Gamma,K 1.4e-3 / 3.8e-4,
+    sum_K W_Gamma,K 5.4e-16 / 7.1e-16).
+  - Regression: _Energy, _Probes, _Nodes and the three solution files are
+    byte-identical to Results/Dynamic-Bar2D/p2i2 (nx4, nx8).
+
+With steps 1 and 2 the discrete statement is complete: each element's energy
+changes only by its load work and its face fluxes, and each face flux leaves one
+element and enters its neighbour.
+
+15.8 Step 3 - face work against the exact energy flux (2026-12-15)
+
+Decisions (user, 2026-12-15):
+  D1 b  the exact face work is a closed-form function given by the driver
+        (SetExactFaceWork, next to SetExactSolution). DynamicSimulation only
+        calls it, so another exact solution works by supplying its own
+        face-work function.
+  D2 a  two columns added to <MeshName>_ElementEnergy.txt, the run maximum in
+        run.log.
+
+Exact work. For each interface element (element K, face F), the energy entering
+K through F over a step is
+  W_ex,K<-F = int_tn^tn+1 int_F (sigma n_K).v ds dt,  n_K outward normal of K.
+First mode (nu = 0): sigma_xx v_x = -(E A^2 k w / 4) sin(2kx) sin(2 theta),
+theta = w t + phi, all other products 0, so
+  W_ex,K<-F = -n_x (E A^2 k / 8) S_F (cos 2theta_n - cos 2theta_n+1),
+  S_F = int_F sin(2kx) ds = |F| sin(2k x_mid) sin(k dx) / (k dx).
+Horizontal faces (n_x = 0) and the fixed end (sin 0 = 0) have W_ex = 0.
+(This fixes the sign left open in 15.3, check 3.)
+Discrete: W_K<-F = -Du_K^T C_K,F lambdabar_F (the block work of step 2).
+Measure: max over the interface elements of |W_K<-F - W_ex,K<-F| per step,
+divided by the largest |W_ex| of the run.
+
+Code: ExactFaceWork type, SetExactFaceWork, fExactFaceWork; face end points and
+outward normal in InterfaceBlock (from the interface geometric element, oriented
+away from the element center); targets/dynamicsBar2D.cpp ExactFirstModeFaceWork.
+
+Results (Bar2D, full hybrid p2 i2, dt 0.0002, 2000 steps, phase 0):
+
+  mesh  max|W_ex|  rel. error at step                                   max over run
+                   1        10       100      500      1000     2000
+  nx4   3.08e-6    5.4e-7   7.1e-6   4.1e-6   4.0e-6   3.5e-6   5.2e-6    1.8e-5 (step 1975)
+  nx8   1.54e-6    3.9e-8   1.6e-7   6.7e-7   2.7e-6   5.1e-6   1.03e-5   1.03e-5 (step 2000)
+  nx16  7.71e-7    7.2e-9   9.5e-8   9.0e-7   2.6e-6   5.2e-6   1.03e-5   1.03e-5 (step 2000)
+
+  - The discrete face work is the physical energy flux: it matches the exact
+    work in sign and size on every face, with relative errors of 1e-5 or less.
+    max|W_ex| equals the largest discrete single face flux (step 2) and halves
+    with the face length.
+  - nx8 and nx16 errors grow linearly in time and coincide from about step 500
+    to 1.03e-5 at T: Newmark phase drift. The predicted floor is
+    2 x 2 pi (w dt)^2 / 12 ~ 1.0e-5 at T (sin 2theta doubles the phase error).
+  - Spatial error shows at early times and on nx4: about 4e-6 to 1.8e-5 over
+    the run on nx4, under 1e-6 on nx8 and nx16 in the first 100 steps (step 1:
+    5.4e-7, 3.9e-8, 7.2e-9). A clean spatial rate needs a smaller dt (time
+    error below the space error); not done.
+  - Regression: all other outputs byte-identical to Results/Dynamic-Bar2D/p2i2
+    (nx4, nx8, nx16); the step 1 and 2 columns are unchanged.
+
+
+===================================================================================
+Update 2026-12-16: effective stress and the PreStress entry (2D elasticity)
+===================================================================================
+
+Question: in some poroelastic problems the DomainData "PreStress" entry is taken
+as the pore pressure. Does the stress post-processing in TPZElasticity2D::Solution
+(NeoPZ with the author's local changes) give effective stresses? Does it depend on
+the problem or on the sign convention? What would be better? Review only; no code
+was changed.
+
+
+16. Pre-stress, pore pressure and effective stress
+--------------------------------------------------
+
+16.1 What the code does
+
+Notation: sigma_e = D eps(u), the elastic stress from the displacement.
+P = PreStress = [P_xx, P_yy, P_xy] (DomainData). In 2D, P_zz is always 0:
+sources.cpp:178 and DynamicProblem.cpp:245, 412 pass 0.0. NeoPZ files are in
+neopz/Material/Elasticity/.
+
+  where                                      computes                      P means
+  TPZHybridElasticity2D::Contribute          rhs + int P_xx dvx/dx         diagonal: pore
+    (:114, local change)                         + int P_yy dvy/dy         pressure p;
+                                                 - int P_xy (dvx/dy        shear: a stress
+                                                         + dvy/dx)
+  TPZElasticity2D::Contribute                rhs - int P : eps(v)          a stress:
+    (H1, :238, original NeoPZ)                                             sigma = sigma_e + P
+  Solution SigmaX / SigmaY (:700)            sigma_e - P                   total stress if P
+                                                                           is a pressure
+  Solution TauXY (:703)                      sigma_e,xy + P_xy             a stress
+  Solution SigZ (:702)                       sigma_z(eps) - P_zz,          no pressure
+                                             P_zz = 0
+  StressEffecX / Y (vars 30, 31, local)      sigma_e                       "effective"
+  PorePressure (var 32, local)               (P_xx + P_yy) / 2             constant per layer
+  ContributeBC, Neumann with forcing         traction of sigma_e + P       a stress
+    function (:315)
+  Errors (:1210, :1227)                      + P on both sides             cancels, harmless
+
+A further local change: the constructor and SetBodyForce set f_y = fy + pp
+(InSitu_Stress Sigma_v + Pore-Pressure), which is the total weight.
+
+The 2D hybrid Contribute and Solution agree with each other. Both use the
+tension-positive Terzaghi form sigma = sigma' - p I, with alpha = 1 and
+sigma' = D eps(u). The weak form is
+  int D eps(u):eps(v) = int f.v + int p div v + int t.v
+  =>  div(D eps(u) - p I) + f = 0,   (D eps(u) - p I) n = t on Neumann boundaries.
+
+16.2 Problems
+
+ 1. H1 contradicts itself. Contribute treats P as a stress (sigma = sigma_e + P),
+    but Solution subtracts it. In an H1 run, SigmaX = sigma_e - P is neither the
+    total nor the effective stress. The same input value means opposite loads in
+    H1 and in the 2D hybrid.
+ 2. sigma_z has no -p: P_zz = 0, and 2D is hard-coded to plane stress. This
+    affects var 1 (the mean stress, not the pore pressure), J2 (var 20) and the
+    normal stresses (var 23).
+ 3. The principal stresses (vars 2, 3, 4) are total stresses, but Mohr-Coulomb
+    needs effective ones. Because p is isotropic, sigma'_i = sigma_i + p
+    (tension positive) with the same directions; the code never applies this
+    shift.
+ 4. The hydrostatic pressure is split between two places. The body force carries
+    the total weight (fy + pp), while p = PreStress is constant per layer. So
+    D eps(u) = sigma' - p_hydrostatic, and StressEffecY is off by rho_f g depth.
+    The commented-out "- fpp * (3400 - y)" lines in Solution and in the fault
+    materials were working around exactly this.
+ 5. Ex3 flips the loads. y points up (Meshes/Example3.geo: bottom at y = 0), yet
+    f_y = +0.0224 and the top traction +56 both point up. The solved fields are
+    therefore compression-positive (u_code = -u). In that convention Terzaghi
+    reads sigma_c = sigma'_c + p, so p must enter as +p I. With the hybrid's
+    -p I, SigmaY is still the correct total stress, but StressEffecY =
+    sigma_c + p, which is 2p away from sigma'_c. Under flipped loads, the
+    original NeoPZ convention (P is a stress, P = +p) was the correct one.
+    (Inferred from the input file; to be confirmed by the author.)
+ 6. PorePressure (var 32) is constant per layer and has no hydrostatic part.
+
+16.3 Dependence on the problem
+
+"Effective stress = D eps(u)" holds only if all of these hold:
+  - the convention is tension-positive, with loads in their physical direction
+    (gravity along -y);
+  - the diagonal of PreStress is the pore pressure, and alpha = 1;
+  - there is no initial effective stress;
+  - the p in the load is the complete pore pressure, including the hydrostatic
+    part. Otherwise the hydrostatic part must also be removed from the body force
+    and the boundary loads.
+  - sigma_z is handled: plane stress gives sigma'_z = 0, plane strain gives
+    nu (sigma'_x + sigma'_y). The total sigma_z needs -alpha p in both cases.
+
+16.4 Related issues outside TPZElasticity2D (reported, not fixed)
+
+  - 3D uses another convention. TPZElasticity3D::Contribute applies -P (the
+    stress convention). ComputeStressVector (:1233) already adds +P, so
+    StressEffecX (var 30) adds P again and gives sigma_e + 2P. Biot also passes
+    PreStress[2] as sigma_zz in 3D (sources.cpp:405, :536) but as sigma_xy in 2D
+    (:178, :532).
+  - Fault tractions: TPZSlipMaterial.cpp:186, 228 and TPZNullMaterialSol.cpp:174,
+    216 add p to the x and y components of lambda. The effective traction is
+    lambda + p n, so an inclined fault gets the wrong normal and shear
+    components. The fault pore pressure is also a separate input (FaultData
+    PreStress[0]), which must be kept equal to the layer's by hand.
+  - ApplyPreStress (sources.cpp:531) casts to TPZHybridElasticity2D without a
+    null check, so an H1 static run crashes there.
+
+16.5 Recommendation
+
+Keep pressure and stress as separate inputs, use one sign convention inside the
+code, and convert signs only on output.
+  - Convention: tension-positive internally, with real gravity
+    (f_y = -rho_b g). Stop flipping loads. If compression-positive results are
+    wanted, add an output flag that negates them.
+  - Inputs:
+      initial effective stress sigma'_0, as a full tensor [xx, yy, xy, zz];
+      pore pressure p(x) = p_top + rho_f g (y_top - y) + Dp_layer
+        (+ StepStress increments);
+      Biot coefficient alpha.
+    The body force is always the total weight; remove the fy + pp change from
+    the NeoPZ constructor.
+  - Weak form:
+      int D eps(u):eps(v) = int f.v + int t.v - int sigma'_0 : eps(v)
+                            + int alpha p div v
+    Then
+      sigma' = sigma'_0 + D eps(u),   sigma = sigma' - alpha p I,
+    and sigma'_z comes from plane strain (+ sigma'_0,zz).
+  - Outputs: total and effective stress tensors, the pore pressure, the mean
+    effective stress, and the effective principal stresses for failure checks.
+    On faults, the effective traction lambda + alpha p n.
+  - Where: a Biot material class, for example
+    TPZPoroElasticity<TPZElasticity2D / TPZHybridElasticity2D>, following the
+    TPZDynamicElasticity<T> pattern. It would override the rhs and Solution, so
+    the NeoPZ classes could go back to their original stress convention. The
+    NeoPZ changes are the author's; whether to revert them is the author's call.
+  - Dynamics: if sigma'_0 is in equilibrium with p_0, they are not a load. Only
+    Dp(t) and loads beyond the initial state should drive the motion. Otherwise
+    a constant pre-stress load applied with u_0 = 0 makes the bar oscillate.
+
+Options (open, no decision yet):
+  A  Smallest: use the same sign in H1 and the hybrid, add -p to sigma_z, and
+     include the hydrostatic part in p.
+  B  Recommended: the poroelastic material class above, with new input keys and
+     defaults so that old inputs keep working.
+  C  B, plus the 3D and fault-traction fixes of 16.4.
+Open question for the author: which sign convention the poroelastic problems use
+(tension-positive with real gravity, or flipped loads as in Ex3).
+
+
+===================================================================================
+Update 2026-12-16: static fault problem - state of the code (Main)
+===================================================================================
+
+Goal (author): run the static elastic hybrid problem, track fault stability,
+decide from a criterion whether the fault is activated, and quantify the energy
+released once the fault slides. Files: targets/main.cpp, sources/sources.{h,cpp},
+TPZElasticity2D, TPZHybridElasticity2D (NeoPZ), sources/TPZNullMaterialSol,
+sources/TPZSlipMaterial, Inputs/*.json. Review only; no code was changed.
+
+
+17. Static fault problem: activation, sliding and energy release
+----------------------------------------------------------------
+
+17.1 What the workflow does
+
+Main runs one hard-coded input, Inputs/Test-FaultEmbedded.json (main.cpp:12).
+  1. Mesh: GenerateGeoMesh reads Gmsh. The FaultData lines become 1D elements
+     with faultId.
+  2. Hybrid space: CreateCompMesh builds a condensed hybrid H1 mesh with
+     rigid-body spaces. Each layer gets a TPZHybridElasticity2D with PreStress.
+     The traction (lambda) elements on the fault edges are renamed to faultId
+     (PostProcFault = 1) and get TPZNullMaterialSol, whose Contribute adds
+     nothing. The fault starts locked: an ordinary interface.
+  3. First solve, then output: VTK of the bulk, VTK of the fault fields (SigN,
+     SigT, SigT_SigN, SlipTendency), the energy 1/2 int sigma:C:sigma in
+     energy.txt, and LinePlot into linePostProc.txt.
+  4. Each step: ApplyPreStress adds the StepStress fraction. ApplyFaultCohesion
+     moves every fault element to faultId + 10 (TPZSlipMaterial). The system is
+     then re-solved from scratch.
+  5. The "activated" fault: TPZSlipMaterial adds
+       - int mu . (K_n n(x)n + K_t t(x)t) lambda
+     to the lambda-lambda block, so [u] = K lambda: a compliant interface. The
+     input "Stiff" values act as a compliance (slip per unit traction).
+
+For the active input (rollers on all sides, no body force, uniform pre-stress,
+K_t = 1e8, i.e. nearly free slip, Steps = 1): step 0 is the locked solution and
+the final solution has a frictionless fault. The difference between the two
+energy.txt values is the elastic energy released by a full stress drop. That
+number is meaningful here only because the boundaries do no work, there is no
+pore pressure, and there is no friction.
+
+17.2 Issues that block the goal
+
+ 1. No activation criterion. ApplyFaultCohesion hard-codes slipTendency = 1
+    (sources.cpp:593), so the whole fault slips at step 1 whatever the stresses
+    are. FailureCheck exists but is disabled.
+ 2. The decision lags one load step. If enabled, the check would use the
+    solution of the previous load. The criterion should be checked on the
+    locked solution at the same load, then activation applied and the system
+    re-solved, repeating until no new element fails. Load increment and
+    activation are currently mixed into one update.
+ 3. No friction law after activation. A linear compliance does not cap the
+    shear traction at c + mu sigma'_n, and the slip comes from an arbitrary K_t
+    (1e8 in Test-FaultEmbedded, 1000 in Ex3). A larger "Stiff" means more slip,
+    the opposite of what the name says.
+ 4. No energy-release measure. 1/2 int sigma:C:sigma is not the released energy
+    in general:
+      - it uses the total stress, including the -P part (16.2, problem 2);
+      - it ignores external work (Neumann loads, gravity), the energy stored in
+        the interface compliance, and friction dissipation.
+ 5. PostProcFault = 0 turns every interface into a fault. Every lambda element
+    gets the last faultId (loop at sources.cpp:254). Combined with the
+    hard-coded activation, the whole mesh becomes compliant joints.
+
+17.3 Issues that make results wrong
+
+  - lambda sign and orientation are unverified. SigN = lambda.n uses a normal
+    built from the element axes, and nothing proves it matches the normal that
+    lambda refers to. failureCriteria takes std::abs of
+    tau / (c - sigma_n tan phi) (TPZSlipMaterial.cpp:155). This hides a wrong
+    sign, and it also hides tension (opening), which should count as failure.
+  - The fault pore pressure is added as p (1, 1) to lambda, not as p n (16.4).
+  - Load steps do not update the pressure on activated faults. ApplyPreStress
+    updates p only in TPZNullMaterialSol (sources.cpp:556). Once the elements
+    move to faultId + 10, TPZSlipMaterial keeps the initial p, so Ex3's
+    StepStress -13 never reaches the activated fault.
+  - LinePlot can evaluate at the wrong point. It evaluates the neighbouring
+    lambda element at the Gmsh line's parameter pt, with no side transform. If
+    the two orientations differ, it samples the mirrored point. Results are
+    also stored in a map keyed by y, so horizontal faults, or points at the same
+    y, overwrite each other.
+  - 2D is hard-coded to plane stress (sources.cpp:161). Fault-stress problems
+    are normally plane strain. This affects sigma_zz, the stresses on the fault,
+    and any comparison with analytical crack solutions.
+  - The forcing-function BCs (StressBCLeft/Right) hard-code density, depth, a
+    K0 of 0.5 and BC ids 4/5. All BCs are attached to the last layer's material
+    (sources.cpp:198), but this does not change the result: every BC with
+    ForcingFunction = 1 also sets SetLoadFunctionBC on that parent, and then
+    ContributeBC takes the traction straight from the function (Neumann only).
+    The parent's E, nu, plane flag and pre-stress are not used. (Corrected
+    2026-12-16: an earlier version said the traction used the parent's D.)
+  - Test-FaultEmbedded units look wrong: E = 5 MPa with a 10 MPa pre-stress
+    gives strains of order 1. Probably 5 GPa (5000 MPa) was meant.
+
+17.4 Input consistency
+
+  - The inputs for Main use the diagonal of PreStress as a compression-positive
+    stress (16.1). Test-FaultEmbedded sets [10, 5], i.e. compression of 10 and 5.
+    Ex3 uses it as pore pressure. These are two meanings of the same key.
+  - "Stiff" (Ex3, Ex5, Test1, Test2, Test-FaultRegion, Test-FaultEmbedded) is a
+    compliance and needs a name and units. Ex5-3d has no "Stiff", but 3D is not
+    wired into Main.
+  - The H1 path (ApproximationType 0) has no fault materials, and ApplyPreStress
+    would crash on it (null cast). Only the hybrid works in Main.
+
+17.5 Unnecessary or dead code
+
+  - Unused functions: CreateCompMesh3D, ExtrudeMesh, FailureSearch,
+    CalcElementError (needs an H1 mesh that is never built), gravityLoad, and
+    the empty PostProc.
+  - Unused in main.cpp: line = {202}, filejson3d, four PrintCompMesh calls, and
+    logging initialized twice (InitializeLogging exists but is not used).
+  - ComputeError computes energy, not an error, and adds the same value to
+    energyH1 and energyHyb (sources.cpp:934).
+  - TPZNullMaterialSol and TPZSlipMaterial are about 95% the same code. One
+    fault material with a per-element or per-point state (locked / sliding)
+    would replace both, and would also replace the trick of changing
+    geometric-element material ids.
+  - In TPZSlipMaterial: fpp is set but never used; slipTendency() is never
+    called; TractionNorm (var 4) writes solOut[2], a sum of squares without a
+    square root. Most of enum MatID in sources.h is unused.
+  - The integration rules in LinePlot, FailureSearch and FailureCheck are
+    allocated with new and never deleted.
+
+17.6 What is missing for the goal
+
+ 1. A clear stress convention on the fault. Effective normal traction
+    sigma'_n = lambda.n + alpha p, tension positive, with no abs, plus a patch
+    test for the lambda sign: under uniform compression, SigN must equal -sigma.
+ 2. An activation loop within each load step: solve locked -> evaluate the
+    criterion per element or integration point -> activate -> re-solve at the
+    same load -> repeat until no new failures.
+ 3. A sliding law. In the hybrid this can be simple: on sliding faces, keep the
+    normal continuity and prescribe the shear traction
+      lambda_t = tau_r = c_r + mu_r sigma'_n
+    (residual strength, same sign as the pre-slip tau). Because sigma'_n
+    changes after slip, this needs a fixed-point iteration. The compliance K_t
+    then becomes unnecessary, or remains only as an option.
+ 4. Fault kinematics: the slip [u_t] from the two traces of the broken u. It is
+    available, and in the static case LoadSolution is safe.
+ 5. Energy release between the locked state 0 and the slipped state 1 at the
+    same load:
+      -DPi = int_fault 1/2 (tau_0 + tau_1) . Ds   elastic energy released
+      W_f  = int_fault tau_f Ds                   friction dissipation
+      int_fault (1/2 (tau_0 + tau_1) - tau_f) Ds  remainder; would be radiated
+                                                  in a dynamic event
+    and the seismic moment M_0 = G int Ds and the mean stress drop. As in
+    section 15, -DPi computed from the bulk (with external work) must equal the
+    fault work int 1/2 (lambda_0 + lambda_1) . D[u]. This is an exact check of
+    the implementation.
+ 6. Verification: a frictionless embedded fault (Mode II crack, plane strain)
+    of half-length a in a large box under uniform shear, with stress drop Dtau:
+      slip profile     Ds(x) = 2 (1 - nu) Dtau / G sqrt(a^2 - x^2),
+      released energy  pi (1 - nu) a^2 Dtau^2 / (2 G).
+    Test-FaultEmbedded is close to this setup.
+ 7. Per-step output: a fault table (position, sigma'_n, tau, Coulomb ratio,
+    state, slip) and an energy summary, replacing the Mathematica-style
+    linePostProc.txt.
+
+17.7 Suggested order (one step per request)
+
+  1. Clean-up decisions: plane strain flag, the PreStress / pressure convention
+     (options A/B/C of 16.5).
+  2. lambda sign patch test and correct sigma'_n, tau; remove abs.
+  3. Activation loop, with the criterion at the same load.
+  4. Sliding law (prescribed residual traction), with the stress-drop iteration.
+  5. Energy release, plus the bulk-versus-fault energy identity.
+  6. Crack verification against the analytical solution.
+
+Decided since (2026-12-17): activation per element, by the element mean of CFF
+(step 3b); sliding law = prescribed residual strength (17.8).
+
+17.8 Step 4 - sliding law: formulation and choices (2026-12-17)
+
+Initial stress S0 and what lambda is
+  S0 is the initial (geostatic) total stress of step 1b, from the InSitu_Stress
+  keys:
+    S_v  = -(TopLoad + BulkUnitWeight d),  d = TopLevel - y
+    S_h  = K0 (S_v + alpha p0) - alpha p0
+    S_xx = S_h + TectonicStress[0],  S_yy = S_v,  S_xy = TectonicStress[1]
+  Superposition: S0 is in equilibrium with its own gravity and stays out of the
+  solve. The solve gives only the change from the initial state: u and the
+  interface tractions lambda. Post-processing adds S0 back (total stress
+  S0 + sigma(u)). On a fault element:
+    lambda           change of traction from the initial state
+    T = S0 n + lambda  total traction; TPZFaultStress reports it
+                     (SigN = T.n, SigT = T.t, CFF)
+  Legacy path (InSitu_Stress state keys at their defaults, stress given by the
+  layer PreStress, e.g. Test-FaultEmbedded): S0 = 0 and lambda is already the
+  total traction.
+
+The target lambda*_t
+  Friction acts on the total traction. On a sliding element we want
+    T.t = (S0 n).t + lambda_t = s tau_r
+  with s the sign of tau at activation (D3). The only unknown is lambda_t, so it
+  must reach
+    lambda*_t = s tau_r - (S0 n).t
+  i.e. the value lambda_t needs so that the total shear equals the residual
+  strength. With S0 = 0, lambda*_t = s tau_r.
+  Example (3b, case C, y ~ 50): (S0 n).t = S_v (K0 t_x n_x + t_y n_y)
+  = -3.4 * (-0.0734) ~ 0.25 MPa. For tau_r = 0, lambda_t must become -0.25: the
+  change cancels the initial shear. The compliance law drives lambda_t -> 0
+  instead, so the total shear stays 0.25 and nothing is released. This is the
+  problem found in step 3b (sliding elements kept their full S0 shear).
+
+Imposition by penalty (D1 a)
+  On a sliding element the lambda equation becomes
+    [u_t] = K (lambda_t - lambda*_t),   [u_n] = 0  (normal continuity, D5)
+  The element slips in proportion to how far lambda_t is from the target, and the
+  remaining error is lambda_t - lambda*_t = [u_t] / K: the larger K, the more
+  accurate. It is the same term as the compliance law [u] = K lambda, where K is a
+  physical slip per unit traction and the target is 0; here K is only numerical
+  ("SlipPenalty"). Not chosen: the exact form, which removes the tangential
+  coupling int mu_t [u_t] from the interface elements (TPZLagrangeMultiplierCS)
+  of sliding elements so that lambda_t = lambda*_t holds exactly.
+
+Residual strength (D2)
+  tau_r = c_r - sigma'_n tan(phi_r),  sigma'_n = T.n + p_f (tension positive)
+  An instantaneous drop from the static strength (c, phi) to the residual one,
+  keys ResidualCohesion and ResidualFriction; the default 0 gives the full stress
+  drop (the sudden-weakening scenario). Usual alternatives: slip-weakening (the
+  strength drops over a slip distance D_c, which also gives the stress drop a
+  length scale and reduces the mesh dependence seen in 3b, case D) and
+  rate-and-state friction. References: Fault-Friction-References.txt.
+
+Where the target is evaluated (D4: pointwise)
+  sigma'_n varies along an element (with depth under S0, strongly near the tips
+  of a slip patch). tau_r is computed at each integration point from the local
+  sigma'_n(x): the Coulomb law applied locally, as in the bulk material, and it
+  converges to the continuous law under refinement. An element-constant tau_r
+  (from the mean sigma'_n) would add a piecewise-constant approximation.
+  Example (3b, case C, phi_r = 30 deg): sigma'_n changes by ~0.12 MPa along one
+  12 m element, so tau_r changes by ~0.07 MPa within it (about 0.7 MPa at
+  mid-fault). With c_r = phi_r = 0 both are the same.
+  Activation stays per element (3b); only the traction prescribed on an element
+  that already slides is pointwise. The sign s (D3) is one value per element,
+  stored at activation.
+
+Normal direction (D5 a)
+  Normal continuity is kept. A sliding element with sigma'_n >= 0 (tension) gets
+  a warning; opening (traction-free, with a contact check if it closes again) may
+  come later.
+
+Iteration (D6 a, nested)
+  tau_r depends on sigma'_n, which changes after slip. Within each activation
+  pass: solve, recompute the targets from the last solution (the material sees it
+  during assembly), solve again, until lambda on the sliding elements stops
+  changing; then the activation check of 3b. With c_r = phi_r = 0 the target does
+  not depend on the solution and one solve is enough. Open: the convergence
+  measure, and whether its tolerance and iteration limit are input keys.
+
+Input keys (D7)
+  "SlidingLaw" : "ResidualStrength" (default) or "Compliance" (the current law,
+                 kept to reproduce earlier results; the existing inputs get it
+                 explicitly)
+  "Compliance" : [Kn, Kt]  replaces "Stiff" (renamed everywhere, no alias); read
+                 only by the "Compliance" law
+  "SlipPenalty" : K        large default (e.g. 1e8, larger = more accurate); read
+                 only by "ResidualStrength"
+  "ResidualCohesion", "ResidualFriction" (default 0)
+
+Planned checks
+  1. Uniform case (Test-FaultEmbedded, every element sliding): with tau_r = 0,
+     total |tau| <= slip / K; with phi_r > 0, tau = -sigma'_n tan(phi_r) at every
+     point.
+  2. 3b case C (in-situ gradient), tau_r = 0: the total tau drops to zero (the S0
+     problem is fixed).
+  3. Convergence history of the fixed point for phi_r > 0 on the embedded fault.
+  4. Regression: inputs on "Compliance" stay byte-identical.
+
+Implementation (2026-12-17)
+  - TPZSlipMaterial: ESlidingLaw {ResidualStrength (default), Compliance}; per
+    sliding element the sign s (std::map gelId -> s); ContributeResidualStrength
+    adds -K int (mu.t)(lambda.t) to ek and -K int (mu.t) lambda*_t to ef, with
+    lambda*_t = s max(c_r - sigma'_n tan phi_r, 0) - (T.t - lambda.t) from the
+    last loaded solution (TPZFaultStress::Evaluate). "Stiff" -> fCompliance.
+  - sources.cpp: FaultData keys SlidingLaw, Compliance (required only by the
+    Compliance law), SlipPenalty (1e8), ResidualCohesion, ResidualFriction (0).
+    s = sign of the element mean of SigT when the element starts sliding
+    (ApplyFaultCohesion, ActivateFailedFaultElements). SolveFaultProblem: solve,
+    fixed point while a target depends on the solution (phi_r != 0; fixed in the
+    code: max |x_k - x_k-1| <= 1e-8 max |x_k| over the global solution, at most
+    100 iterations), then the activation passes of 3b, each followed by the fixed
+    point; warning for sliding elements with mean sigma'_n >= 0. main.cpp calls
+    it after every load.
+  - Inputs: "Stiff" renamed "Compliance" everywhere; the existing fault inputs
+    have "SlidingLaw" : "Compliance" and the new keys at their defaults.
+
+Checks (Test-FaultEmbedded unless stated; values at all 76 integration points of
+the 19 fault elements, against s tau_r computed from the input)
+  4. Regression: Test-FaultEmbedded, Test2, Test-FaultRegion ("Compliance") are
+     byte-identical to step 3b, fault VTK included.
+  1. Uniform, SuddenWeakening, tau_r = 0: total |tau| <= 4.2e-7 on sliding
+     elements (0.733 locked). Same equations as the compliance [0, 1e8] when
+     S0 = 0: energy, line output and step-0 files byte-identical, step-1 fields
+     equal to the last printed digit.
+     phi_r = 3 deg (tau_r ~ 0.52 < tau_0 = 0.73): |tau - s tau_r| <= 1.3e-7,
+     tau follows sigma'_n pointwise (0.5126 near the tips, 0.5209 inside).
+     phi_r = 10 deg: |tau - s tau_r| <= 5.9e-7. Here tau_r (1.74) exceeds the
+     initial shear, so the imposed shear pushes the fault backwards: the law
+     holds, the case is not physical (see the remarks).
+  3. Fixed point: phi_r = 3 deg converged in 3 iterations (3.6e-4, 1.4e-6,
+     3.9e-9), phi_r = 10 deg in 5 (5.6e-3 ... 2.1e-9).
+  2. 3b case C (in-situ gradient), Criterion, tau_r = 0: total |tau| <= 1.1e-7 on
+     sliding elements (with the compliance law they kept the S0 shear, ~0.25).
+     Releasing the S0 shear now loads the patch tips: the active set grows from
+     the 9 hand-predicted elements to all 19 in 8 passes (case D: 6 passes).
+
+Remarks
+  - Back-slip is not detected: with SuddenWeakening an element slides even when
+    tau_r exceeds its shear (phi_r = 10 deg above). Checking that the slip has
+    the sign s needs the slip [u_t] (step 5; now a warning, 17.9).
+  - Pointwise law with element activation: inside a sliding element the law
+    holds pointwise; inside a locked element some points may exceed the static
+    strength (element-mean criterion).
+
+17.9 Step 5 - energy release and the energy identity (2026-12-17)
+
+States. At every load step, state 0 = the solution at the new load with the
+active set of the previous load (before any new element slides); state 1 = the
+converged solution at that load (sudden weakening, activation passes, fixed
+point). The event is state 0 -> state 1 at a fixed load. Criterion: state 0 is
+pass 0, no extra solve; SuddenWeakening: one extra solve at the new load before
+the weakening (only in the step where elements are weakened). Decision D1 (a),
+2026-12-17, after (b) (consecutive load steps) was reconsidered: with Criterion
+the elements fail because the load grew, so (b) would mix load work with the
+event in every activation step.
+
+Identity. Pi(x) = 1/2 x^T K x - F^T x over the elements that act on u (layers
+with loads, PreStress and the rigid-body constraint; boundary conditions on u:
+springs, penalties, Neumann loads). Each u row reads K_B x + C^T lambda = F_B, so
+for two states at the same load
+    Pi_0 - Pi_1 = sum_faces 1/2 (lambda_0 + lambda_1) . C Delta x
+                = int_faults 1/2 (lambda_0 + lambda_1) . Delta[u]
+whatever the fault law: on locked faces and hybridized Dirichlet boundaries
+<mu, Delta[u]> = 0 for every mu of the lambda space. A hybridized Neumann load
+acts through its boundary lambda (penalty lambda = t): its coupling term
+lambda . C u is counted in Pi as the load term, exact up to that penalty.
+[u] = u+ - u-, + = the side n = (t_y, -t_x) points to, lambda = sigma n
+(TPZFaultStress), so lambda . [u] is the work of the traction on the slip.
+
+Released energy (the in-situ S0 does work on the slip; D3 a):
+    Released = int 1/2 (T_0 + T_1) . Delta[u] = LambdaWork + S0Work,
+    LambdaWork = int 1/2 (lambda_0 + lambda_1) . Delta[u]   (= Pi_0 - Pi_1)
+    S0Work     = int (S0 n) . Delta[u]                     (S0 n = T - lambda)
+Partition (D4 a, tau_f = final total shear):
+    Friction  = int tau_1 Delta s,     Delta s = Delta[u] . t
+    Remainder = Released - Friction    (= 1/2 int (tau_0 - tau_1) Delta s when the
+                                        normal work vanishes; radiated in a dynamic event)
+No seismic moment and no mean stress drop (not needed; M0 = int G Delta s, per unit
+length in 2D, can be added from the same slip).
+
+Implementation (sources.cpp, "Fault kinematics and energy")
+  - FaultSideElements: for each fault element the volume elements on its two
+    sides (geometric neighbours of the lambda element; + side from the element
+    centres). FaultJump: [u] at a point x, u from cel->Solution("Displacement")
+    at ComputeXInverse(x) on each side (D2 a: traces of the broken u).
+  - BulkPotential: Pi from CalcStiff of every element acting on u, with the full
+    solution vector (cmesh->Solution(), safe here: LoadSolution uses the assembly
+    of the solve itself).
+  - CaptureFaultState: Pi and, at the points of an order-12 rule on every fault
+    element, lambda, T, [u] and t (exact for lambda . [u] with lambda order 2 and
+    u order 4, and for the linear S0).
+  - SolveFaultProblem(an, cmesh, step, out): solve (state 0), capture,
+    ApplyFaultCohesion (now inside, from step 1 on), activation passes, tension
+    warning, capture (state 1), WriteFaultEnergy. ApplyFaultCohesion lost its json
+    argument and returns the count; main.cpp no longer calls it.
+  - Output <MeshName>_FaultEnergy.txt: per load step one line per fault and one
+    "all" line: Elements, Sliding, NewSliding, BackSlip, Released, LambdaWork,
+    S0Work, Friction, Remainder, MeanSlip (mean |Delta s| over the sliding elements),
+    and on the "all" line BulkRelease = Pi_0 - Pi_1 and IdentityDiff = BulkRelease -
+    LambdaWork. Console: one line per step with the relative difference.
+  - Back-slip (D5 a): warning per fault when a sliding element's mean Delta s has
+    the sign opposite to s (beyond 1e-6 of the largest mean slip of the fault).
+  - TPZSlipMaterial: outputs SlipT, SlipN (total [u] in the (t, n) frame, through
+    a jump function set by SolveFaultProblem), Lambda and Traction (vectors).
+    Main's fault VTK now also writes SlipT and SlipN.
+
+Checks (2026-12-17)
+  1. Identity Pi_0 - Pi_1 = LambdaWork, relative difference:
+       Example-Static-2D (ResidualStrength, tau_r = 0)        1.9e-15
+       Test-FaultEmbedded, Test2, Test-FaultRegion (Compliance)  <= 3.5e-14
+       R3 (phi_r = 3 deg, fixed point), R10 (phi_r = 10 deg)   7.7e-14, 2.1e-14
+       C4, D4 (in-situ, Criterion, 8 and 6 passes at step 0)   1.2e-14, 1.2e-13
+       E2 (Criterion, locked at step 0, fails at step 1 after
+           a load increase; phi_r = 3 deg)                     3.9e-14
+       E1b (top Neumann load, body force, StepStress in the
+           weakening step, 2 steps)                            9.7e-14
+       E1 (as E1b with the top Neumann load and a left
+           Dirichlet hybridized)                               1.8e-10 (penalty)
+     Steps without new sliding give 0 (state 1 = state 0).
+  2. Full stress drop (Example-Static-2D): Released = 2456.013 = the energy.txt
+     difference 480000 - 477544 (rollers, no body force, no load change);
+     ~ 1/2 tau_0 int Delta s = 1/2 0.733 33.1 202.2 = 2455. Friction 2.4e-3 (the
+     penalty shear slip/K). R3: Remainder / Released = 0.172 against
+     (tau_0 - tau_r) / (tau_0 + tau_r) = 0.170; mean slip R3 / R0 = 0.294 against
+     (tau_0 - tau_r) / tau_0 = 0.29.
+  3. In-situ (C4): LambdaWork = -156.58, S0Work = 313.17, Released = 156.58 > 0:
+     with lambda_0 = 0 and tau_1 = 0, Released = 1/2 int S0 n . Delta[u] = -LambdaWork.
+     The solved (incremental) problem stores energy, the S0 part releases twice as much.
+  4. Slip from the traces against the fault equations (Example-Static-2D, step 1),
+     mu = 1, s, s^2: int mu [u_n] / int |mu [u_t]| <= 2.1e-11;
+     int mu ([u_t] - K tau) / int |mu [u_t]| <= 3.9e-10. Pointwise max |[u_n]| /
+     max |[u_t]| = 5.8e-4 (the order-4 part orthogonal to the lambda space). The
+     slip has the sign of tau (SlipT -42.2 ... -3.9 with tau_0 = -0.733).
+  5. R10 (tau_r > tau_0): Released = -11534 and back-slip warning on all 19
+     elements, as expected for a non-physical case.
+  6. Regression: Test-FaultEmbedded, Test2, Test-FaultRegion results byte-identical
+     to step 4 (fault VTK without the new SlipT, SlipN blocks; GeoMesh.txt differs
+     only in pointer addresses).
+
+Remarks
+  - The whole-step change is not split into a loading part with its load work:
+    with sliding elements the load path is not linear, so the work of a load
+    increment is not defined by the two end states. energy.txt keeps the stored
+    energy of the final states.
+  - Hybridized Type 2 (spring) boundaries stop in NeoPZ (ContributeBC,
+    TPZHybridElasticity2D.cpp:375); not a limitation of this step.
+

@@ -205,7 +205,8 @@ int TPZElasticity1D::VariableIndex(const std::string &name) const
 	if(!strcmp("SigmaX",name.c_str()))           return 2;
 	if(!strcmp("Strain",name.c_str()))           return 3;
 	if(!strcmp("Stress",name.c_str()))           return 2;
-    if(!strcmp("EstimatedError", name.c_str())) return 100;
+    if(!strcmp("ErrorEnergy", name.c_str()))    return 100; // column 0 of ElementSolution (after PostProcessError)
+    if(!strcmp("ErrorL2", name.c_str()))        return 101; // column 1
 
     return 0;
 }
@@ -217,7 +218,8 @@ int TPZElasticity1D::NSolutionVariables(int var) const
 		case 2:
         case 3:
 			return 1;
-        case 100: //Estimated Error
+        case 100: // ErrorEnergy
+        case 101: // ErrorL2
             return 1;
 		default:
 			return TPZMaterial::NSolutionVariables(var);
@@ -287,12 +289,31 @@ void TPZElasticity1D::Write(TPZStream &buf, int withclassid) const
     buf.Write(&fPostProcIndex);
 }
 
-//! Not Working
+// Squared error densities at one point (NeoPZ takes the square root per element and over the mesh):
+//  values[0] = EA (du/dx - du_h/dx)^2  (energy norm, no 1/2)
+//  values[1] = (u - u_h)^2              (L2 norm)
+// The exact solution gives u in result[0] and du/dx in gradient(0,0).
 void TPZElasticity1D::Errors(const TPZMaterialDataT<STATE> &data, TPZVec<REAL> &values) {
-    
-    const auto &x = data.x;
-    const auto &u = data.sol[0];
-    const auto &dudaxes = data.dsol[0];
-    const auto &axes = data.axes;
 
+    if(!this->HasExactSol()){
+        PZError << __PRETTY_FUNCTION__ << ": the material has no exact solution (SetExactSol)\n";
+        DebugStop();
+    }
+    values.Resize(NEvalErrors());
+    values.Fill(0.);
+
+    TPZManVector<STATE,3> uExact(3, 0.);
+    TPZFNMatrix<9,STATE> duExact(3, 3, 0.);
+    this->ExactSol()(data.x, uExact, duExact);
+
+    // Same convention as Contribute and Solution: du/dx = (dx/ds) du/ds
+    const STATE duhdx = AxisToX(data.axes) * data.dsol[0].GetVal(0,0);
+    const STATE strainError = duExact(0,0) - duhdx;
+    const STATE dispError = uExact[0] - data.sol[0][0];
+
+    TPZFNMatrix<1,STATE> D(1, 1, 0.);
+    ComputeD(data.x, D);
+
+    values[0] = D(0,0) * strainError * strainError;
+    values[1] = dispError * dispError;
 }

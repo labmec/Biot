@@ -1,0 +1,179 @@
+// Example input of the STATIC problem (Main): every key Main reads, explained. Comments are allowed (nlohmann::json,
+// ignore_comments). The dynamic problem has its own example, Inputs/Example-Dynamic-2D.json; keys present in both
+// files are explained with the same text there and here.
+// Problem: Meshes/Embedded-Fault.msh, a 200 x 240 box (x 0..200, y -20..220) with one embedded fault from (50, 0) to
+// (80, 200), rollers on all sides, uniform pre-stress (compression 10 MPa in x, 5 MPa in y). The fault is locked at
+// load step 0 and loses all its shear strength at step 1 (sudden weakening, full stress drop).
+// Run: build/targets/Main Inputs/Example-Static-2D.json (without an argument Main reads Inputs/Test-FaultEmbedded.json).
+// Outputs, in the current folder: <MeshName>_Hybrid.<step>.vtk (bulk fields), LagrangePostProc.<step>.vtk (fault fields,
+// see FaultData), energy.txt (strain energy of the bulk per step), <MeshName>_FaultEnergy.txt (energy released by the
+// faults at each load step, with its column explanations; Formulation-Review.txt 17.9), linePostProc.txt. Main always
+// writes the NeoPZ debug log (LOG/ folder, GBs on fine meshes).
+// Reader: targets/main.cpp and sources/sources.cpp (GenerateGeoMesh, CreateCompMesh, ApplyPreStress,
+// ApplyFaultCohesion, SolveFaultProblem).
+// "required" = the reader stops (exception or DebugStop) without it; otherwise the default is given.
+{
+  "MeshName" : "Example-Static-2D", // required. Prefix of the output files (see the header)
+  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/Embedded-Fault.msh", // required in 2D/3D: full
+                             // path of the Gmsh .msh file (not a folder). Dynamics1D ignores it (builds its own mesh);
+                             // DynamicsBar2D with an nx argument uses Bar2D-nx<nx>.msh in the same folder instead
+  "Dimension" : 2,           // required. 1 (Dynamics1D), 2 (Main, Dynamics, DynamicsBar2D) or 3 (static 3D,
+                             // CreateCompMesh3D; not called by any target at the moment)
+  "Simulation" : {
+    "ApproximationType" : 1, // required. 0 = classic H1; 1 = hybrid H1 (broken u + Lagrange multipliers (tractions)
+                             // on the element interfaces). Main works with the hybrid only and always condenses it
+    "pOrder" : 2,            // required. Polynomial order: H1 = order of u; hybrid = order of the interface spaces,
+                             // u reaches pOrder + internalOrder. H1 p4 = hybrid p2 + i2. Overridden by -p of the scripts
+    "internalOrder" : 2,     // required. Extra internal order of u, hybrid only: H1 forces 0 (NeoPZ); the 2D hybrid
+                             // needs >= 2 (DynamicsBar2D stops otherwise). Overridden by -i of Scripts/dynamicBar2D.sh
+    "PlaneStrain" : false,   // 2D, H1 and hybrid (default false). false = plane stress (sigma_zz = 0); true = plane
+                             // strain (eps_zz = 0, sigma_zz = nu (sigma_xx + sigma_yy)). 1D (Dynamics1D) and 3D ignore it
+    "Steps" : 1,             // required. Number of load steps: step s = 0 ... Steps applies PreStress + StepStress s/Steps
+                             // (layers and faults) and PressureStep s/Steps; output of every step
+    "PostProcFault" : 1      // required. Which interface (Lagrange) elements become fault elements: 0 = all of them
+                             // (each gets the last FaultData matId); 1 = only those on a fault line (FaultData) or inside
+                             // a fault zone (DomainData "faultId")
+  },
+  "InSitu_Stress" : {        // required. Constant body force per volume (MPa/m); ignored in 1D (Dynamics1D):
+    "Sigma_v" : 0.0,         // f_y = Sigma_v + Pore-Pressure (vertical gradient, e.g. -rho g)
+    "Sigma_H" : 0.0,         // f_x
+    "Sigma_h" : 0.0,         // f_z (3D only)
+    "Pore-Pressure" : 0.0,   // added to f_y; Main also gives it to the fault materials (pore pressure on the faults)
+
+    // ---- Initial (geostatic) state: 2D hybrid only (3D stops if any of these is set) ----
+    // Tension positive, y up, real gravity (-y). Inputs are magnitudes; the code applies the signs. With
+    // depth d = TopLevel - y (m), the initial total stress S0 and the pore pressure p are
+    //   S_v = -(TopLoad + BulkUnitWeight d)                                   total vertical (S_yy)
+    //   p   = p0 + PressureStep s/Steps,  p0 = ReferencePressure + FluidGradient (ReferenceLevel - y) + Overpressure
+    //   S_h = K0 (S_v + Biot p0) - Biot p0                                    total horizontal (S_xx without tectonics;
+    //                                                                         also S_zz: use "PlaneStrain" : true)
+    //   S_xx = S_h + TectonicStress[0],   S_xy = TectonicStress[1]
+    // Superposition: S0 is in equilibrium with its own gravity, so neither enters the solve. The solve carries only the
+    // pressure change Biot Dp (as PreStress diagonal, step s) and the other loads; BC values are changes from S0 (a
+    // constant TopLoad needs a zero top traction). Post-processing adds S0 and p0 (TPZElasticity2D::SetBackgroundState):
+    // SigmaX/Y, TauXY, SigmaZ, Stress, principal stresses, J2 = total sigma = S0 + D eps(u) - Biot Dp I;
+    // StressEffecX/Y = sigma + Biot p; PorePressure = p. Displacement and Strain are changes from the initial state.
+    // The fault laws act on the total traction S0 n + lambda (Formulation-Review.txt 17.8).
+    // Main checks [[S0 n]] on edges between two layers (it jumps where layers with different Overpressure meet on a
+    // non-horizontal edge) and warns if it is not zero. The defaults give S0 = 0, p = 0 and the legacy behaviour; the
+    // state is on as soon as one of these keys (or a layer Overpressure / PressureStep) differs from its default.
+    "BulkUnitWeight" : 0.0,  // (MPa/m, default 0) gamma_v = rho_b g, total unit weight of the saturated rock (grains +
+                             // fluid): the gradient of S_v (not a load: see superposition). E.g. 2400 kg/m3 -> 0.0235
+    "TopLevel" : 0.0,        // (m, default 0) y of the model top, where d = 0
+    "TopLoad" : 0.0,         // (MPa, default 0) q_top, overburden above the model top (vertical compression there);
+                             // part of S0, so the top Neumann traction stays [0, 0] unless the load changes
+    "K0" : 1.0,              // (-, default 1) effective horizontal-to-vertical ratio sigma'_h / sigma'_v, global.
+                             // Uniaxial strain (rollers, plane strain) gives nu / (1 - nu)
+    "TectonicStress" : [0.0, 0.0], // (MPa, default [0, 0]) [dS_H, S_xy]: added to S_xx (tension positive) and S_xy
+    "FluidGradient" : 0.0,   // (MPa/m, default 0) gamma_f = rho_f g, hydrostatic pressure gradient. Water: 0.0098
+    "ReferenceLevel" : 0.0,  // (m, default 0) y_ref, level where p = ReferencePressure (e.g. the water table)
+    "ReferencePressure" : 0.0, // (MPa, default 0) p_ref at ReferenceLevel
+    "Biot" : 1.0             // (-, default 1) Biot coefficient alpha: sigma = sigma' - alpha p I
+  },
+  "DomainData" : [           // required. One entry per volume region (Gmsh physical group of dimension "Dimension")
+    {
+      "Name" : "domain",     // required. Gmsh physical name of the region
+      "matId" : 1,           // required. Material id given to its elements (unique; see enum MatID in sources/sources.h
+                             // for ids already in use). Dynamics1D builds its own mesh: volume 1, BCs 2 (left), 3 (right)
+      "Young" : 5.0,         // required. Young's modulus E (MPa)
+      "Poisson" : 0.25,      // required. Poisson's ratio nu (2D: see "PlaneStrain"). The first-mode exact
+                             // solution of DynamicsBar2D needs nu = 0
+      "Density" : 2700.0,    // required. Mass density rho (dynamic mass; Main reads it but does not use it)
+      "PreStress" : [10.0, 5.0, 0.0], // required. Initial stress [sigma_xx, sigma_yy, sigma_xy] (MPa): added to the
+                             // computed stress and acting as a constant load. 1D uses the first entry only
+      "StepStress" : [0.0, 0.0, 0.0], // required. Stress increment over the Steps (PreStress + StepStress s/Steps)
+      "Overpressure" : 0.0,  // 2D (default 0). (MPa) Dp0, initial departure of p from hydrostatic in this layer
+                             // (e.g. a sealed, overpressured reservoir); enters p0 and S_h, not the solve
+      "PressureStep" : 0.0   // 2D (default 0). (MPa) DP, pressure change applied over the Steps:
+                             // p = p0 + DP s / Steps (negative = depletion, positive = injection); loaded as Biot DP s/Steps
+                             // on the PreStress diagonal, on top of PreStress + StepStress s/Steps
+      // "faultId" : 101     // optional: marks this region as a fault zone; the interface elements inside it get the
+                             // fault id 101 (a FaultData matId) (PostProcFault = 1)
+    }
+  ],
+  "FaultData" : [            // One entry per fault line (Gmsh physical group of dimension "Dimension" - 1); [] = no faults
+    {
+      "Name" : "Fault",      // required. Gmsh physical name of the fault line
+      "matId" : 101,         // required. Its material id (also of its lambda elements: one TPZSlipMaterial per fault)
+      "Cohesion" : 0.0,      // required. Cohesion c (MPa), Mohr-Coulomb static strength (activation, CFF)
+      "Friction" : 25.0,     // required. Friction angle phi (degrees) of the static strength
+      "PreStress" : [0.0, 0.0, 0.0], // required. First entry: extra fault pore pressure (MPa), added to the larger of
+                             // the two sides' layer pressures (InSitu_Stress); other entries unused
+      "StepStress" : [0.0, 0.0, 0.0], // required. First entry: its increment over the Steps (s / Steps)
+      "Activation" : "SuddenWeakening", // default "Criterion". How elements start sliding (all start locked; once
+                             // sliding, always sliding). "Criterion": after every solve, each locked element whose mean
+                             // CFF over the element is >= 0 slides; the system is re-solved at the same load until no new
+                             // element fails. "SuddenWeakening": the whole fault slides from load step 1 on.
+                             // The shear direction s of an element is the sign of its mean SigT when it starts
+      "SlidingLaw" : "ResidualStrength", // default "ResidualStrength". Law of the sliding elements:
+                             // "ResidualStrength": total shear = s tau_r, tau_r = max(c_r - sigma'_n tan(phi_r), 0) at
+                             // every point (normal continuity kept; a warning if sigma'_n >= 0), imposed by the penalty
+                             // [u_t] = K (lambda_t - lambda*_t), so the shear error is slip / K; with phi_r != 0 it is
+                             // iterated to a fixed point (Formulation-Review.txt 17.8).
+                             // "Compliance": [u] = Compliance . lambda (the earlier linear law)
+      "Compliance" : [0.0, 1.0e8], // required by "Compliance" (ignored otherwise): [Kn, Kt] (m/MPa), slip per unit
+                             // normal / tangential traction change (larger = more slip)
+      "SlipPenalty" : 1.0e8, // "ResidualStrength" (default 1e8): penalty K (m/MPa); larger = closer to tau_r
+      "ResidualCohesion" : 0.0, // "ResidualStrength" (default 0): residual cohesion c_r (MPa)
+      "ResidualFriction" : 0.0  // "ResidualStrength" (default 0): residual friction angle phi_r (degrees);
+                             // c_r = phi_r = 0 = full stress drop
+    }
+    // Fault outputs (LagrangePostProc VTK; TPZSlipMaterial; tension positive, lambda = sigma n):
+    //   SigN = sigma_n = (lambda + S0 n).n (total), SigT = tau (> 0: right-lateral in x-y), PorePressure = p_f,
+    //   SigNEff = sigma'_n = sigma_n + p_f (alpha = 1 on the fault), CFF = |tau| - (c - sigma'_n tan(phi)) (>= 0: failure),
+    //   Failure = 1 if CFF >= 0, SlipTendency = |tau| / (c - sigma'_n tan(phi)), SigT_SigN = |tau| / (-sigma'_n)
+    //   (both -1 where undefined: no shear strength, or sigma'_n >= 0), Sliding = 1 on sliding elements, 0 on locked ones,
+    //   SlipT, SlipN = [u] . t, [u] . n (total displacement jump u+ - u-, + = the side n points to; t, n as for SigT, SigN),
+    //   Lambda, Traction = lambda and T = S0 n + lambda (vectors)
+  ],
+  "BCs" : [                  // required. One entry per boundary region (Gmsh physical group)
+    {
+      "Name" : "left",       // required. Gmsh physical name
+      "Dim" : 1,             // required. Dimension of the boundary elements: 1 = lines (2D), 0 = points (1D), 2 = faces (3D)
+      "matId" : 10,          // required. Material id of the boundary elements (unique)
+      "Type" : 2,            // required. 0 = Dirichlet (u = Value2; penalty in H1, multiplier when hybridized);
+                             // 1 = Neumann (traction = Value2); 2 = Mixed / spring (traction = Value2 - Value1 u, e.g.
+                             // Value1 = [[1e9, 0], [0, 0]] restrains u_x only). NeoPZ TPZElasticity2D also has 3
+                             // (directional null Dirichlet), 4 (stress tensor Value1 times the normal), 5 (normal
+                             // pressure); not used in this project
+      "Value1" : [[1.0e11, 0.0], [0.0, 0.0]], // optional (default zeros): Dim x Dim matrix, the spring of Type 2
+      "Value2" : [0.0, 0.0], // required: prescribed vector (displacement for Type 0, traction for Types 1 and 2);
+                             // 3 entries in 3D
+      "ForcingFunction" : 0, // required. 1 = Value2 replaced by a function: the driver's SetLoadFunctionBC(x, t) in the
+                             // dynamic targets, inSituStressBC (sources.cpp) in Main; 0 = constant Value2
+      "HybridizeBC" : 0      // required. Hybrid only: 1 = the BC acts through boundary multipliers (lambda on the
+                             // boundary, as on the interior faces; needed for the element and face energy balance on
+                             // a Dirichlet edge); 0 = applied directly on u. H1 ignores it
+    },
+    {
+      "Name" : "bottom",
+      "Dim" : 1,
+      "matId" : 7,
+      "Type" : 2,
+      "Value1" : [[0.0, 0.0], [0.0, 1.0e11]], // roller: restrains u_y
+      "Value2" : [0.0, 0.0],
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    },
+    {
+      "Name" : "right",
+      "Dim" : 1,
+      "matId" : 12,
+      "Type" : 2,
+      "Value1" : [[1.0e11, 0.0], [0.0, 0.0]], // roller: restrains u_x
+      "Value2" : [0.0, 0.0],
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    },
+    {
+      "Name" : "top",
+      "Dim" : 1,
+      "matId" : 13,
+      "Type" : 2,
+      "Value1" : [[0.0, 0.0], [0.0, 1.0e11]], // roller: restrains u_y
+      "Value2" : [0.0, 0.0],
+      "ForcingFunction" : 0,
+      "HybridizeBC" : 0
+    }
+  ]
+}

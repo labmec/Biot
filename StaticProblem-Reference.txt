@@ -1,0 +1,432 @@
+StaticProblem-Reference.txt
+===========================
+Reference for the static problem (Main): the free functions of sources/sources.h and
+sources/sources.cpp, as targets/main.cpp uses them.
+
+The code has almost no comments: this file holds the explanations. The sections below
+follow the order of the code; the same numbered sections appear in the header and the .cpp.
+Keep this file up to date with every change to sources.h / sources.cpp. The formulation, the
+decisions and the checks of the fault steps are in Formulation-Review.txt, sections 16-17.
+The fault materials document themselves: sources/TPZSlipMaterial.h, sources/TPZFaultStress.h.
+
+Contents
+  0. Conventions (signs, spaces, ids, fault states, superposition)
+  W. Workflow of Main
+  R. Running Main and the outputs
+  T. Types
+  1. Logging
+  2. Geometric mesh
+  3. Initial (geostatic) state
+  4. Boundary-condition functions
+  5. Computational mesh
+  6. Analysis
+  7. Load steps
+  8. Fault activation and sliding law
+  9. Fault kinematics and energy; the solve at one load
+  10. Post-processing
+  11. Unused (3D)
+  O. Open notes and known issues
+
+
+0. Conventions
+--------------
+Units: mostly MPa, m, s (see the comments of each input). "InSitu_Stress" Sigma_* are body
+forces per volume (MPa/m), not stresses.
+
+Signs: tension positive. Exception kept from NeoPZ: the diagonal of a layer "PreStress" acts
+as a compression-positive stress. The hybrid assembly (TPZHybridElasticity2D::Contribute)
+and the stress outputs use the same convention: in-plane stress = D eps - PreStress for xx
+and yy, D eps + PreStress for xy (Formulation-Review.txt 16.1).
+
+Spaces of the hybrid multiphysics mesh (TPZH1ApproxCreator, EStandard, rigid-body spaces):
+  meshvec[0] = lambda (interface tractions), [1] = u (broken H1 displacement),
+  [2] = g (distributed multiplier), [3] = r (rigid-body averages). Main always condenses:
+  each element group is a TPZCondensedCompEl (internal: u, g; global: lambda, r).
+  cmesh->Solution() has all equations after a solve (LoadSolution recomputes the internal
+  ones from the assembly of that solve).
+
+Material ids: layers = DomainData "matId"; BCs = BCs "matId"; each fault = its FaultData
+"matId" (its interface lambda elements, its TPZNullMaterial in meshvec[0] and its
+TPZSlipMaterial in the multiphysics mesh share it). The interior interfaces that are not
+faults keep the creator's Lagrange matId (HybridData().fLagrangeMatId). enum MatID (T) is
+legacy: most of its ids are unused.
+
+Fault element states (TPZSlipMaterial, per geometric element Id): locked (ordinary
+interface: continuity of u) or sliding (its sliding law), with the shear direction s = +-1
+stored at activation. Once sliding, always sliding (no healing).
+
+Superposition of the initial state (3): S0 is in equilibrium with its own gravity and stays
+out of the solve; the solve carries only the changes (loads, PreStress, Biot Dp). S0 and p0
+are added in post-processing (TPZElasticity2D::SetBackgroundState) and on the faults
+(TPZFaultStress: total traction T = S0 n + lambda).
+
+Input keys: Inputs/Example-Static-2D.json explains every key Main reads.
+
+
+W. Workflow of Main
+-------------------
+targets/main.cpp, main(argc, argv) -> PrimalElasticity2D(refLevel = 0, input path):
+  TPZLogger::InitializePZLOG (always; Main does not call InitializeLogging)
+  gRefDBase.InitializeRefPatterns(2)
+  GenerateGeoMesh; TPZCheckGeom::UniformRefine(refLevel); PrintGeoMesh
+  CreateCompMesh                         (fills matIDpostProcess with the fault ids)
+  TPZLinearAnalysis(cmesh, ENone)
+  SolveFaultProblem(step 0)              -> SolveWithSlidingLaw, CaptureFaultState,
+                                            ApplyFaultCohesion, ActivateFailedFaultElements,
+                                            WriteFaultEnergy
+  for step = 0 ... Steps-1:
+    VTK of the bulk and of the faults (step), GetCompEls + ComputeError -> energy.txt,
+    LinePlot -> linePostProc.txt
+    ApplyPreStress(step+1)
+    SolveFaultProblem(step+1)
+  energy.txt and VTK of the last step; PrintCompMesh, PrintGeoMesh
+
+
+R. Running Main and the outputs
+-------------------------------
+  build/targets/Main [input.json]        default Inputs/Test-FaultEmbedded.json
+Run from the folder that should receive the files:
+  <MeshName>_Hybrid.<step>.vtk     bulk: Displacement, Strain, PorePressure, SigmaX, SigmaY,
+                                   StressEffecY, StressEffecX (resolution 3)
+  LagrangePostProc.<step>.vtk      faults: SigN, SigT, SigT_SigN, SlipTendency, SigNEff, CFF,
+                                   Sliding, SlipT, SlipN (resolution 3 in the loop, 2 for the
+                                   last step: see O)
+  energy.txt                       step, 1/2 int sigma : D^-1 sigma (ComputeError)
+  <MeshName>_FaultEnergy.txt       energy of the fault event per load step (WriteFaultEnergy)
+  linePostProc.txt                 LinePlot, Mathematica-style list per step
+  GeoMesh.*, CompMesh_Hyb.*        mesh prints (txt, vtk)
+  LOG/                             NeoPZ debug log, always on in Main (GBs on fine meshes)
+Console: activation passes, fixed-point iterations, fault energy line per step, warnings.
+
+
+T. Types
+--------
+enum MatID (sources.h)
+  Legacy ids (EMatId 1, EFarFieldId 2, EReservoirId 3, EbcLeft 4 ... EbcBottom 7,
+  EbcReservoir 8, EFault 9, EFracEnds 10, ELayer 100, ELagrange 500). Not used by Main;
+  4 and 5 are still the ids inSituStressBC recognizes.
+
+InSituState (sources.h): the "InSitu_Stress" initial-state keys (ReadInSituState)
+  bulkUnitWeight     gamma_v = rho_b g (MPa/m), gradient of S_v        default 0
+  topLevel           y of the model top, depth d = topLevel - y (m)     default 0
+  topLoad            q_top, overburden above the top (MPa)              default 0
+  K0                 sigma'_h / sigma'_v                                default 1
+  tectonic[2]        [dS_H, S_xy] (MPa)                                 default [0, 0]
+  fluidGradient      gamma_f = rho_f g (MPa/m)                          default 0
+  referenceLevel     y_ref, where p = referencePressure (m)             default 0
+  referencePressure  p_ref (MPa)                                        default 0
+  biot               alpha                                              default 1
+  active             true as soon as one key, or a layer Overpressure / PressureStep,
+                     differs from its default
+  overpressure       layer matId --> Dp0 (DomainData "Overpressure")
+  pressureStep       layer matId --> DP (DomainData "PressureStep")
+
+SlidingData (local to CreateCompMesh): the sliding law of one fault read from FaultData
+  law, compliance [Kn, Kt], penalty K, residualCohesion c_r, residualFriction phi_r (deg).
+
+Section 9 (sources.cpp, file scope):
+  FaultSidesMap      fault gel Id --> (volume element on the + side, on the - side);
+                     + = the side n = (t_y, -t_x) points to (t = first axis of the fault
+                     element, TPZFaultStress), so [u] = u+ - u- and lambda = sigma n give
+                     the work lambda . [u].
+  FaultPointState    at one rule point: weight (w |detJ|), tangent (tx, ty), lambda, total
+                     traction T, jump [u].
+  FaultElementState  faultId, sliding, sign s, its points.
+  FaultEnergyState   Pi (BulkPotential) and every fault element, by gel Id.
+
+
+1. Logging
+----------
+InitializeLogging(inputFile)
+  Only with PZ_LOG. "Simulation":{"PZLog"} (default true): true = TPZLogger::InitializePZLOG
+  (NeoPZ config, LOG/ folder with debug files); false = log4cxx BasicConfigurator with the
+  root level at Warn (warnings and errors to the console) and a line saying so. Call at the
+  start of main, before any NeoPZ work. Used by Dynamics1D and DynamicsBar2D; Main always
+  calls InitializePZLOG itself.
+
+
+2. Geometric mesh
+-----------------
+GenerateGeoMesh(filename, inputFile, matIDvolEls, matIDBCs, meshName = "GeoMesh")
+  Reads the Gmsh file with TPZGmshReader (characteristic length 1) and the physical names:
+  DomainData "Name" -> "matId" at dimension "Dimension", FaultData at "Dimension" - 1, BCs at
+  their "Dim". DebugStop if an entry has no "Name". Fills matIDvolEls (layer ids) and
+  matIDBCs. Names the mesh, returns it.
+
+
+3. Initial (geostatic) state
+----------------------------
+Tension positive, y up, gravity -y; the inputs are magnitudes. With d = topLevel - y:
+  S_v = -(topLoad + bulkUnitWeight d)
+  p0  = referencePressure + fluidGradient (referenceLevel - y) + Dp0
+  S_h = K0 (S_v + biot p0) - biot p0
+  S0  = [xx, yy, xy, zz] = [S_h + tectonic[0], S_v, tectonic[1], S_h]
+  p   = p0 + DP s/Steps at load step s (layers; faults: TPZFaultStress)
+Only the pressure change biot DP s/Steps enters the solve (ApplyPreStress). S0 and p0 are
+post-processing only. 2D hybrid only (ApplyPreStress stops in 3D when active).
+
+ReadInSituState(inputFile)
+  The keys of "InSitu_Stress" (section absent = defaults) and the DomainData
+  "Overpressure" / "PressureStep" (default 0) of every layer; sets active. Biot <= 0:
+  PZError and DebugStop.
+
+InitialPorePressure(state, y, overpressure)
+  p0 at height y in a layer with overpressure Dp0 (formula above).
+
+InitialStress(state, y, overpressure, stress0)
+  S0 = [xx, yy, xy, zz] at height y in a layer with overpressure Dp0 (resized to 4).
+
+CheckInSituInterfaces(gmesh, state, tol = 1e-12)
+  2D only (returns 0 otherwise). For every edge between two different layers (each pair
+  once), [[S0 n]] at the two end points; returns max |[[S0 n]]| / max |S0| (xx, yy, xy on
+  those edges), prints it, and prints a WARNING above tol: the superposition misses an
+  unbalanced S0. [[S0 n]] jumps where layers with different Overpressure meet on a
+  non-horizontal edge. Called by CreateCompMesh when the state is active.
+
+
+4. Boundary-condition functions
+-------------------------------
+StressBCLeft, StressBCRight (file scope)
+  Legacy forcing functions for BCs with "ForcingFunction": 1. Hard-coded: density 2700,
+  g = 9.81e-6 (MPa units), K0 = 0.5, a depth offset of 50 m and 5000:
+    rhsVal = [-+(0.5 * 2700 * 9.81e-6 * y + 2700 * 9.81e-6 * 50), 0]  (+ left, - right)
+    matVal(1,1) = y / 5000, the other entries 0.
+  The intent noted in the old comments: a displacement whose stress is linear in depth,
+  with Poisson's ratio still to be added; the normal was zero with HybridizeBC because
+  ComputeNormal has no neighbour there. With SetLoadFunctionBC (CreateCompMesh) the
+  material uses rhsVal directly as the traction (Neumann, Type 1 only).
+
+inSituStressBC(bcId)
+  StressBCLeft for bcId 4, StressBCRight for bcId 5, DebugStop otherwise.
+
+
+5. Computational mesh
+---------------------
+CreateCompMesh(gmesh, inputFile, matIDpostProcess)
+  2D computational mesh through TPZH1ApproxCreator (EElastic).
+  - Reads "Simulation" ApproximationType, pOrder, internalOrder, PostProcFault, PlaneStrain
+    (bool or int, default false: plane stress) and "Dimension"; DomainData (Name required,
+    matId, optional faultId = fault zone, Young, Poisson, PreStress); FaultData (Cohesion,
+    Friction, PreStress, Activation, SlidingLaw, Compliance, SlipPenalty, ResidualCohesion,
+    ResidualFriction); BCs (Type, Value1 optional, Value2, ForcingFunction, HybridizeBC);
+    "InSitu_Stress" Sigma_H, Sigma_v, Pore-Pressure and the initial state (ReadInSituState).
+    Errors (PZError + DebugStop): unknown SlidingLaw or Activation; "Compliance" law without
+    the "Compliance" key; SlipPenalty <= 0.
+  - Creator: hybrid = EStandard (other NeoPZ options: EStandardSquared, ESemi), boundary
+    hybridizable, condensed; H1 = ENone, condensed. Rigid-body spaces on; default order
+    pOrder, extra internal order internalOrder.
+  - Layers: TPZHybridElasticity2D (hybrid) or TPZElasticity2D (H1), body force
+    f = (Sigma_H, Sigma_v + Pore-Pressure), SetPreStress(xx, yy, xy, 0). Initial state
+    active: SetBackgroundState (S0 and p0 of the layer, Biot), then CheckInSituInterfaces.
+  - BCs: all created from the last layer's material (the parameters of that layer are not
+    used by the BC terms). ForcingFunction = 1: SetForcingFunctionBC(inSituStressBC(bcId))
+    and SetLoadFunctionBC on that material. Inserted with their HybridizeBC.
+  - Mesh: CreateApproximationSpace ("CompMesh_Hyb") or CreateClassicH1ApproximationSpace
+    ("CompMesh_H1").
+  - Faults (multiphysics mesh only): per fault, TPZNullMaterial(faultId) in meshvec[0] and
+    TPZSlipMaterial(faultId) in the mesh with: SetPorePressure(Pore-Pressure, fault
+    PreStress[0]), the static criterion (c, phi), Activation, SlidingLaw, Compliance,
+    SlipPenalty, residual strength; faultId into matIDpostProcess. Every element starts
+    locked.
+  - Lambda elements renamed to a fault id (geometric material id):
+      PostProcFault = 0: every interface lambda element gets the last fault id (see O);
+      PostProcFault = 1: an element with a neighbour on a FaultData line gets that fault's
+      id; then one whose edge has two volume neighbours in a fault zone (DomainData
+      "faultId") gets the zone's fault id.
+  - Initial state on the faults (when active): for every fault lambda element, the matIds
+    of the layers on its two sides (second -1 if one side; DebugStop if none), and a
+    function giving S0 and p0 + DP s/Steps of a layer at x; both set on each fault's
+    TPZFaultStress (SetSides, SetLayerState).
+  Returns the mesh.
+
+
+6. Analysis
+-----------
+SetAnalysis(an, cmesh)
+  TPZSSpStructMatrix (MKL) or TPZFStructMatrix, SetNumThreads(0), direct ELU solver (LU on
+  a symmetric matrix; the old comment asked about Cholesky), Assemble, Solve. Main calls it
+  through SolveWithSlidingLaw (the dynamic targets use DynamicSimulation::SetAnalysis).
+
+
+7. Load steps
+-------------
+ApplyPreStress(cmesh, inputFile, step)
+  Load step s = step of Steps:
+  - Layers: PreStress + StepStress s/Steps (StepStress required: DebugStop otherwise).
+    2D: TPZHybridElasticity2D::SetPreStress(xx + aDp, yy + aDp, xy, aDp) with
+    aDp = Biot PressureStep s/Steps (the 4th entry is zz). 3D: DebugStop if the initial
+    state is active; TPZHybridElasticity3D::SetPreStress(xx, yy, 0, xy).
+  - Faults (multiphysics mesh): fault PreStress + StepStress s/Steps; SetPorePressure(0,
+    first entry) (the legacy fault pressure, added to the layer pressure on the fault) and
+    FaultStress().SetStepFraction(s/Steps).
+
+
+8. Fault activation and sliding law
+-----------------------------------
+CollectAtomicCompEls(cel, cels) (file scope)
+  The atomic elements of cel, through TPZCondensedCompEl::ReferenceCompEl and
+  TPZElementGroup::GetElGroup. Needed because gel->Reference() can be null for the lambda
+  elements inside a condensed group.
+
+FaultElements(cmesh) (file scope)
+  The atomic elements with a TPZSlipMaterial and a geometric reference, with that material.
+
+ElementMean(cel, var) (file scope)
+  Mean of solution variable var over the element's own integration rule (weights |detJ|).
+  DebugStop for an empty rule.
+
+ShearSign(cel, mat) (file scope)
+  s = sign of the element mean of the total shear SigT (-1 if < 0, else +1).
+
+ApplyFaultCohesion(cmesh, step)
+  "SuddenWeakening" faults, from load step 1 on: every locked element slides, with
+  s = ShearSign at the current solution. Returns the number of newly sliding elements
+  (0 for step < 1). Called by SolveFaultProblem after state 0.
+
+ActivateFailedFaultElements(cmesh, step, pass)
+  "Criterion" faults: every locked element with element mean CFF >= 0 (all decided at the
+  current solution, then applied with its s). Prints per fault "Fault activation: load step
+  s, pass p, fault id: n newly sliding, m of N elements sliding". Returns the number of
+  newly sliding elements: 0 = the active set is converged at this load.
+
+SolveWithSlidingLaw(an, cmesh, step, pass) (file scope)
+  SetAnalysis; then, while a fault's target depends on the solution
+  (TPZSlipMaterial::TargetDependsOnSolution: ResidualStrength, phi_r != 0, some element
+  sliding), re-solve until max |x_k - x_k-1| <= 1e-8 max |x_k| over the global vector
+  an->Solution(), at most 100 iterations (both fixed in the code, by decision), printing
+  each iteration; a warning if not converged (Formulation-Review.txt 17.8).
+
+
+9. Fault kinematics and energy; the solve at one load
+-----------------------------------------------------
+Formulation, decisions and checks: Formulation-Review.txt 17.9.
+
+FaultSideElements(cmesh) (file scope)
+  FaultSidesMap of every fault element: its two volume (TPZHybridElasticity2D) neighbours,
+  + or - from the sign of (centre of the volume element - centre of the fault element) . n.
+  DebugStop unless there is exactly one on each side.
+
+DisplacementAt(cel, x, u) (file scope)
+  u of volume element cel at the point x of its boundary: ComputeXInverse (tolerance
+  1e-14, from the element centre); its bool is ignored because it is false for points a
+  round-off outside the element, so the distance |X(qsi) - x|^2 <= 1e-20 |node 0 -
+  centre|^2 is checked instead (DebugStop). Then cel->Solution("Displacement").
+
+FaultJump(sides, gelId, x, jump) (file scope)
+  [u] = u+ - u- at x of fault element gelId (2 components). Also the jump function given to
+  the fault materials (outputs SlipT, SlipN).
+
+IsHybridNeumannCoupling(cel) (file scope)
+  True for an interface (coupling) element next to a hybridized Neumann BC (Type 1).
+
+BulkPotential(cmesh) (file scope)
+  Pi = sum over elements of 1/2 x_K^T K_K x_K - F_K^T x_K, with the element matrices of
+  CalcStiff and x_K from cmesh->Solution(). Elements included: layers
+  (TPZHybridElasticity2D: loads, PreStress, rigid-body constraint), BCs on u (springs,
+  penalties, Neumann loads; a BC element with a lambda space, Element(0), is hybridized and
+  left out) and the couplings of hybridized Neumann boundaries (their lambda . C u is the
+  load term). Other couplings and the fault elements are left out, so for two states at the
+  same load Pi_0 - Pi_1 = int_faults 1/2 (lambda_0 + lambda_1) . ([u]_1 - [u]_0), up to the
+  penalty of a hybridized Neumann condition.
+
+CaptureFaultState(cmesh, sides) (file scope)
+  Pi, and at the points of an order-12 rule on every fault element: weight, tangent, Lambda,
+  Traction and FaultJump; with the element's fault id, state and s. Order 12 is exact for
+  lambda . [u] with lambda of order 2 and u of order 4, and for a linear S0.
+
+WriteFaultEnergy(out, step, state0, state1) (file scope)
+  The event state 0 -> state 1 at one load, with d[u] = [u]_1 - [u]_0 and ds = d[u] . t:
+    LambdaWork = int 1/2 (lambda_0 + lambda_1) . d[u]
+    S0Work     = int (T_1 - lambda_1) . d[u]            (S0 n)
+    Released   = LambdaWork + S0Work = int 1/2 (T_0 + T_1) . d[u]
+    Friction   = int tau_1 ds,   Remainder = Released - Friction
+    MeanSlip   = sum |int ds| / length, over the elements sliding in state 1
+    BackSlip   = sliding elements with s (mean ds) < -1e-6 (largest mean |ds| of the fault)
+  Writes the header (with the column meanings) at step 0, then one line per fault and an
+  "all" line with BulkRelease = Pi_0 - Pi_1 and IdentityDiff = BulkRelease - LambdaWork.
+  Prints a back-slip warning per fault and one console line per step with the relative
+  difference of the identity.
+
+SolveFaultProblem(an, cmesh, step, faultEnergy)
+  The solve at one load (decision D1 a, 17.9):
+    1. FaultSideElements; the jump function on every fault material.
+    2. SolveWithSlidingLaw (pass 0)                  state 0: this load, previous active set
+    3. CaptureFaultState(state 0)
+    4. ApplyFaultCohesion; if elements were weakened, SolveWithSlidingLaw (pass 1)
+    5. ActivateFailedFaultElements and SolveWithSlidingLaw until no element fails
+    6. Warning for ResidualStrength sliding elements with mean SigNEff >= 0 (tension):
+       normal continuity is kept
+    7. CaptureFaultState(state 1); WriteFaultEnergy.
+
+
+10. Post-processing
+-------------------
+GetCompEls(gmesh, cmeshHyb, celVecHyb, matIds)
+  ResetReference and LoadReferences, then the multiphysics elements of the volume elements
+  (dimension of the mesh, no subelements) with a material in matIds. DebugStop if one has
+  no multiphysics reference.
+
+ComputeError(celVecHyb, elSolMat)
+  Despite the name, the strain energy: returns [E, E] with E = 1/2 sum CalcElementEnergy;
+  Main writes entry 1 to energy.txt. elSolMat is not used.
+
+CalcElementEnergy(celHyb)
+  int sigma . D^-1 sigma over the element's integration rule, entry 0 (entry 1 stays 0);
+  sigma = "Stress" (var 10: total stress, PreStress and S0 included), D from ComputeD(x) of
+  its TPZHybridElasticity2D (Voigt with engineering shear, so D^-1 gives tau^2 / G). It is
+  the energy of the total stress: equal to the released energy only without load work,
+  gravity and pore pressure; plane strain leaves out sigma_zz (only the absolute value is
+  affected, not differences); with p != 0 the elastic energy would need the effective
+  stress (16.2). The old commented alternatives (eps . sigma, eps . D eps) were removed.
+
+LinePlot(gmesh, cmesh, lineMatId, matIDvolEls, results)
+  results[y] = {PorePressure (var 5), SlipTendency (var 6)} at the points of an order-4 rule
+  on every geometric element with a fault id, evaluated on a neighbour element with a fault
+  id. faultLine is hard-coded to 1; the other branch (stresses and displacement of the
+  volume neighbour on the left, vars 30, 31, 32, 9, with a side transform) never runs.
+  See O for its problems.
+
+PrintGeoMesh(gmesh), PrintCompMesh(cmesh)
+  <Name>.vtk and <Name>.txt. Also used by Dynamics and Dynamics1D.
+
+
+11. Unused (3D)
+---------------
+Not called by any target. Kept as a base for 3D work (decision 2026-12-17).
+
+ExtrudeMesh(finegmesh, thickness, numLayers, matIdBCs, meshName = "GeoMesh3D")
+  TPZExtendGridDimension of a 2D mesh into numLayers layers of total thickness; the two new
+  boundary faces get the ids lastId + 1 and lastId + 2, lastId = the largest BC id.
+
+CreateCompMesh3D(gmesh, inputFile, HybridType, matIDpostProcess)
+  3D version of CreateCompMesh, not updated since the fault steps: TPZHybridElasticity3D or
+  TPZElasticity3D with body force (Sigma_H, Sigma_v, Sigma_h) (no Pore-Pressure in f),
+  SetPreStress(xx, yy, 0, xy); H1 is not condensed; Value2 with 3 entries. PostProcFault = 0
+  replaces the Lagrange material with TPZNullMaterialSol (all interfaces post-processed).
+  Faults use the old two-material scheme: TPZNullMaterialSol(faultId) (locked) and
+  TPZSlipMaterial(faultId + 10); no Activation, sliding laws or initial state. A lambda face
+  becomes a fault face only through a neighbour on a face side (dimension 2): an edge
+  neighbour alone does not identify a fault surface in 3D. Input: Inputs/Ex5-3d.json
+  (incomplete: no Stiff/Compliance, Cohesion or Friction).
+
+
+O. Open notes and known issues
+------------------------------
+  - Unused local variables (harmless, kept as they were): CreateCompMesh: fNSteps, rho,
+    fForces and fzf (3D body force), dim, nstate; ComputeError: error, elerror, errorVec and
+    the argument elSolMat; CalcElementEnergy: dim, matId, a side rule created and deleted,
+    the strain (var 11) evaluated and not used; LinePlot: xiCenter.
+  - PostProcFault = 0 makes every interior interface a fault of the last fault id
+    (Formulation-Review.txt 17.2).
+  - The BC functions of section 4 are hard-coded for one old setup (ids 4/5, density, K0,
+    depth); all BCs hang on the last layer's material.
+  - ApplyPreStress casts the layers to TPZHybridElasticity2D: the H1 path of Main would
+    crash there (17.4). Main works with the hybrid only.
+  - LinePlot evaluates the neighbour at the Gmsh line's parameter without a side transform
+    (wrong point if the orientations differ), keys results by y (horizontal faults overwrite
+    themselves) and does not delete its integration rule (17.3, 17.5).
+  - main.cpp writes the last fault VTK with resolution 2, the loop with 3.
+  - Main initializes the NeoPZ log twice and never reads "PZLog".
+  - Hybridized Type 2 (spring) BCs stop in NeoPZ (TPZHybridElasticity2D::ContributeBC).
+  - Test-FaultEmbedded (and Example-Static-2D) use E = 5 MPa with a 10 MPa pre-stress:
+    strains of order 1 (17.3); fine for linear checks, not physical.

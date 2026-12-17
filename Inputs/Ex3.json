@@ -1,16 +1,15 @@
 {
   "MeshName" : "Example3",
-  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/Example3.msh", 
+  "MeshDirectory" : "/home/marina/programming/Biot-Research/Biot/Meshes/Example3.msh",
   "Simulation" : {
-    "ApproximationType" : 1, // Classic H1: 0, Hybrid H1: 1
+    "ApproximationType" : 1,
     "Steps" : 20,
-    "PostProcFault" : 1, // All Lagrange els: 0, Only Fault els: 1
+    "PostProcFault" : 1,
     "pOrder" : 2,
-    "internalOrder" : 2
+    "internalOrder" : 2,
+    "PlaneStrain" : false
   },
   "Dimension": 2,
-  "Resolution": 1,
-  "nLayers" : 7,
   "DomainData" : [
     {
       "Name" : "layer_11",
@@ -18,8 +17,10 @@
       "Young" : 25000.0,
       "Poisson" : 0.2,
       "Density" : 2700,
-      "PreStress" : [5.0, 5.0, 0.0], //stress_xx, stress_yy, stress_xy 
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [5.0, 5.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_12",
@@ -27,8 +28,10 @@
       "Young" : 25000.0,
       "Poisson" : 0.2,
       "Density" : 2700,
-      "PreStress" : [5.0, 5.0, 0.0], //stress_xx, stress_yy, stress_xy 
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [5.0, 5.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_21",
@@ -36,8 +39,10 @@
       "Young" : 15000.0,
       "Poisson" : 0.1,
       "Density" : 2500,
-      "PreStress" : [35.0, 35.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [-13.0, -13.0, 0.0]
+      "PreStress" : [35.0, 35.0, 0.0],
+      "StepStress" : [-13.0, -13.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_22",
@@ -45,8 +50,10 @@
       "Young" : 15000.0,
       "Poisson" : 0.1,
       "Density" : 2500,
-      "PreStress" : [35.0, 35.0, 0.0], //stress_xx, stress_yy, stress_xy 
-      "StepStress" : [-13.0, -13.0, 0.0]
+      "PreStress" : [35.0, 35.0, 0.0],
+      "StepStress" : [-13.0, -13.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_31",
@@ -54,8 +61,10 @@
       "Young" : 20000.0,
       "Poisson" : 0.1,
       "Density" : 2500,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0] 
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_32",
@@ -63,8 +72,10 @@
       "Young" : 20000.0,
       "Poisson" : 0.1,
       "Density" : 2500,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_41",
@@ -72,8 +83,10 @@
       "Young" : 65000.0,
       "Poisson" : 0.3,
       "Density" : 2900,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]      
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_42",
@@ -81,8 +94,10 @@
       "Young" : 65000.0,
       "Poisson" : 0.3,
       "Density" : 2900,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_51",
@@ -90,8 +105,10 @@
       "Young" : 35000.0,
       "Poisson" : 0.3,
       "Density" : 2700,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_52",
@@ -99,35 +116,21 @@
       "Young" : 35000.0,
       "Poisson" : 0.3,
       "Density" : 2700,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
-    // {
-    //   "Name" : "layer_61",
-    //   "matId" : 161,
-    //   "Young" : 65000.0,
-    //   "Poisson" : 0.3,
-    //   "Density" : 2900,
-    //   "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-    //   "StepStress" : [0.0, 0.0, 0.0]
-    // },
-    // {
-    //   "Name" : "layer_62",
-    //   "matId" : 162,
-    //   "Young" : 65000.0,
-    //   "Poisson" : 0.3,
-    //   "Density" : 2900,
-    //   "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-    //   "StepStress" : [0.0, 0.0, 0.0]
-    // },
     {
       "Name" : "layer_71",
       "matId" : 171,
       "Young" : 35000.0,
       "Poisson" : 0.35,
       "Density" : 2150,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     },
     {
       "Name" : "layer_72",
@@ -135,8 +138,10 @@
       "Young" : 35000.0,
       "Poisson" : 0.35,
       "Density" : 2150,
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-      "StepStress" : [0.0, 0.0, 0.0]
+      "PreStress" : [0.0, 0.0, 0.0],
+      "StepStress" : [0.0, 0.0, 0.0],
+      "Overpressure" : 0.0,
+      "PressureStep" : 0.0
     }
   ],
   "FaultData" : [
@@ -144,42 +149,54 @@
       "Name" : "Fault",
       "matId" : 201,
       "Cohesion" : 3.0,
-      "Friction" : 31.0, //Degrees
-      "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
+      "Friction" : 31.0,
+      "PreStress" : [0.0, 0.0, 0.0],
       "StepStress" : [0.0, 0.0, 0.0],
-      "Stiff" : [0.0, 1000.0] //kn, kt
+      "Compliance" : [0.0, 1000.0],
+      "Activation" : "SuddenWeakening",
+      "SlidingLaw" : "Compliance",
+      "SlipPenalty" : 1.0e8,
+      "ResidualCohesion" : 0.0,
+      "ResidualFriction" : 0.0
     },
     {
       "Name" : "ResFault",
       "matId" : 202,
       "Cohesion" : 3.0,
-      "Friction" : 31.0, //Degrees
-      "PreStress" : [35.0, 35.0, 0.0], //stress_xx, stress_yy, stress_xy
+      "Friction" : 31.0,
+      "PreStress" : [35.0, 35.0, 0.0],
       "StepStress" : [-13.0, -13.0, 0.0],
-      "Stiff" : [0.0, 1000.0] //kn, kt
+      "Compliance" : [0.0, 1000.0],
+      "Activation" : "SuddenWeakening",
+      "SlidingLaw" : "Compliance",
+      "SlipPenalty" : 1.0e8,
+      "ResidualCohesion" : 0.0,
+      "ResidualFriction" : 0.0
     }
-    // {
-    //   "Name" : "PostProc",
-    //   "matId" : 203,
-    //   "PreStress" : [0.0, 0.0, 0.0], //stress_xx, stress_yy, stress_xy
-    //   "StepStress" : [0.0, 0.0, 0.0]
-    // }
   ],
   "InSitu_Stress" : {
-    "Sigma_v" : 0.0124, // MPa/km
-    "Sigma_H" : 0.0, //0.0161
+    "Sigma_v" : 0.0124,
+    "Sigma_H" : 0.0,
     "Sigma_h" : 0.0,
-    "Pore-Pressure" : 0.01 //MPa rhoF*g
+    "Pore-Pressure" : 0.01, // rhoF*g
+    "BulkUnitWeight" : 0.0,
+    "TopLevel" : 0.0,
+    "TopLoad" : 0.0,
+    "K0" : 1.0,
+    "TectonicStress" : [0.0, 0.0],
+    "FluidGradient" : 0.0,
+    "ReferenceLevel" : 0.0,
+    "ReferencePressure" : 0.0,
+    "Biot" : 1.0
   },
   "BCs": [
     {
       "Name" : "left", //DO NOT KNOW
       "Dim" : 1,
       "matId" : 4,
-      "Type" : 2, //Dirichlet: 0, Neumann: 1, Mixed: 2
-      "normal" : [-1.0, 0.0],
-      "Value1" : [[1.0e9, 0.0],[0.0, 0.0]], //constrained in x-direction
-      "Value2" : [0.0, 0.0], 
+      "Type" : 2,
+      "Value1" : [[1.0e9, 0.0],[0.0, 0.0]],
+      "Value2" : [0.0, 0.0],
       "ForcingFunction" : 0,
       "HybridizeBC" : 0
     },
@@ -187,21 +204,19 @@
       "Name" : "bottom",
       "Dim" : 1,
       "matId" : 7,
-      "Type" : 2, 
-      "normal" : [0.0, -1.0],
-      "Value1" : [[0.0, 0.0],[0.0, 1.0e11]], //constrained in y-direction
+      "Type" : 2,
+      "Value1" : [[0.0, 0.0],[0.0, 1.0e11]],
       "Value2" : [0.0, 0.0],
       "ForcingFunction" : 0,
-      "HybridizeBC" : 0 
+      "HybridizeBC" : 0
     },
     {
       "Name" : "right",
       "Dim" : 1,
       "matId" : 5,
-      "Type" : 2, 
-      "normal" : [1.0, 0.0],
-      "Value1" : [[1.0e9, 0.0],[0.0, 0.0]], //constrained in x-direction
-      "Value2" : [0.0, 0.0], 
+      "Type" : 2,
+      "Value1" : [[1.0e9, 0.0],[0.0, 0.0]],
+      "Value2" : [0.0, 0.0],
       "ForcingFunction" : 0,
       "HybridizeBC" : 0
     },
@@ -209,9 +224,8 @@
       "Name" : "top",
       "Dim" : 1,
       "matId" : 6,
-      "Type" : 1, 
-      "normal" : [0.0, 0.0],
-      "Value1" : [[0.0, 0.0],[0.0, 1.0e11]], //constrained in y-direction
+      "Type" : 1,
+      "Value1" : [[0.0, 0.0],[0.0, 1.0e11]],
       "Value2" : [0.0, 56.0], // (GradSigV + GradPP) * 2500 overburden
       "ForcingFunction" : 0,
       "HybridizeBC" : 1

@@ -1,0 +1,565 @@
+Fault reactivation: friction after activation and its numerical imposition
+Literature notes for step 4 (Formulation-Review.txt, section 17.8) - 2026-12-17
+================================================================================
+
+Verification
+  Every DOI was resolved through Crossref; authors, year, title, journal, volume
+  and pages come from that record. Method details:
+    [FT]  checked against the full text
+    [A]   checked against the abstract only
+    (nv)  not verified (from memory or secondary sources)
+  Items in "Unverified" at the end lack a confirmed citation.
+
+Our strategy (the items the notes refer to)
+  1. Fault unknowns = interface traction Lagrange multipliers lambda of the hybrid
+     H1 (broken displacement); locked = continuity enforced by lambda.
+  2. Activation: Terzaghi Mohr-Coulomb CFF, decided per element by the element
+     mean; re-solve at the same load until no new failure; monotone (no healing).
+     Fault pressure p_f = max of the two sides (+ legacy fault pressure).
+  3. Sliding: instantaneous drop to a residual strength
+     tau_r = c_r - sigma'_n tan(phi_r) (0 = full stress drop), evaluated
+     pointwise, direction frozen at activation, normal continuity kept, imposed by
+     a penalty on the multiplier [u_t] = K (lambda_t - lambda*_t), fixed-point
+     iteration on sigma'_n.
+  4. Initial stress by superposition: S0 outside the solve, lambda = change,
+     friction on the total traction S0 n + lambda.
+  5. Energy release (1/2 int (tau0 + tau1) . slip, friction work, M0), checked
+     against the plane-strain Mode II crack.
+
+Similarity flags: CLOSE = same idea; PARTIAL = some items (listed);
+BACKGROUND = theory or context.
+Abbreviations: FL friction law; IMP imposition; S/S stick/slip decision;
+S0/p initial stress and fault pressure.
+
+
+--------------------------------------------------------------------------------
+CLOSEST TO OUR STRATEGY (read these first)
+--------------------------------------------------------------------------------
+  E1  Berge et al. 2020 (PorePy)       items 1, 2: broken displacement + traction
+                                       multipliers on fracture faces; the nearest
+                                       analogue to our hybrid H1
+  C8  Franceschini et al. arXiv 2023   items 1, 2, part of 3: LM tractions,
+                                       element-wise stick/slip/open, slip-weakening
+  B10 Aagaard et al. 2013 (PyLith)     items 1, 4: LM = fault traction, LM carries
+                                       only the change, friction on initial + change
+  B14 Franceschini et al. 2020 (GEOS)  items 1, 2: element-wise constant LM
+                                       tractions, Coulomb
+  B13 Franceschini et al. 2016         item 1: LM frictional contact for faults
+  B1  Simo, Wriggers & Taylor 1985     item 3: our penalty on the multiplier is a
+                                       perturbed Lagrangian
+  C1  Rutqvist et al. 2013             items 3, 5: instantaneous static-to-residual
+                                       friction drop (0.6 -> 0.2), M0 = G A d
+  D6  Kanamori & Brodsky 2004          item 5: Delta W = 1/2 (s0 + s1) D A, energy
+                                       partition
+
+
+--------------------------------------------------------------------------------
+A. FRICTION LAWS
+--------------------------------------------------------------------------------
+A1  Ida, Y. (1972). Cohesive force across the tip of a longitudinal-shear crack
+    and Griffith's specific surface energy. J. Geophys. Res. 77(20), 3796-3805.
+    doi:10.1029/JB077i020p03796
+    Cohesive (slip-weakening) zone at a shear-crack tip, linked to Griffith
+    fracture energy. BACKGROUND: why an instantaneous drop (D_c = 0) has no
+    length scale.
+
+A2  Palmer, A.C. & Rice, J.R. (1973). The growth of slip surfaces in the
+    progressive failure of over-consolidated clay. Proc. R. Soc. Lond. A
+    332(1591), 527-548. doi:10.1098/rspa.1973.0040
+    Peak-to-residual slip-weakening shear band; fracture energy = area under
+    tau(delta) above the residual level (J-integral). BACKGROUND, item 3: origin
+    of the "residual strength" vocabulary.
+
+A3  Andrews, D.J. (1976a). Rupture propagation with finite stress in antiplane
+    strain. J. Geophys. Res. 81(20), 3575-3582. doi:10.1029/JB081i020p03575
+A4  Andrews, D.J. (1976b). Rupture velocity of plane strain shear cracks.
+    J. Geophys. Res. 81(32), 5679-5687. doi:10.1029/JB081i032p05679
+    Finite-difference dynamic rupture with linear slip-weakening (static,
+    dynamic, D_c); strength parameter S = (tau_s - tau_0)/(tau_0 - tau_d) and the
+    critical crack length. A4 is the in-plane (Mode II) case. FL slip-weakening;
+    IMP split nodes; S/S per node; S0 uniform initial traction. BACKGROUND,
+    items 3, 5.
+
+A5  Dieterich, J.H. (1979). Modeling of rock friction: 1. Experimental results
+    and constitutive equations. J. Geophys. Res. 84(B5), 2161-2168.
+    doi:10.1029/JB084iB05p02161
+A6  Ruina, A. (1983). Slip instability and state variable friction laws.
+    J. Geophys. Res. 88(B12), 10359-10370. doi:10.1029/JB088iB12p10359
+    Rate-and-state friction (ageing and slip laws). BACKGROUND: used for
+    nucleation and seismicity rates, not for static energy-release estimates.
+
+A7  Marone, C. (1998). Laboratory-derived friction laws and their application to
+    seismic faulting. Annu. Rev. Earth Planet. Sci. 26, 643-696.
+    doi:10.1146/annurev.earth.26.1.643
+    Standard review: static/dynamic, slip-weakening, rate-and-state. BACKGROUND.
+
+A8  Uenishi, K. & Rice, J.R. (2003). Universal nucleation length for
+    slip-weakening rupture instability under nonuniform fault loading.
+    J. Geophys. Res. 108(B1), 2042. doi:10.1029/2001JB001681
+    Nucleation length L ~ 1.158 mu' D_c / (tau_s - tau_d), independent of the
+    load profile; Buijze et al. 2019 (C4) match it [FT]. BACKGROUND: the length
+    scale our instantaneous drop does not have.
+
+    Byerlee, J. (1978). Friction of rocks. Pure Appl. Geophys. 116(4-5),
+    615-626. doi:10.1007/BF00876528
+    Static friction of rocks ~0.6-0.85. BACKGROUND (parameter values).
+
+
+--------------------------------------------------------------------------------
+B. NUMERICAL IMPOSITION OF FRICTIONAL CONTACT ON FAULTS
+--------------------------------------------------------------------------------
+B1  Simo, J.C., Wriggers, P. & Taylor, R.L. (1985). A perturbed Lagrangian
+    formulation for the finite element solution of contact problems. Comput.
+    Methods Appl. Mech. Eng. 50(2), 163-180. doi:10.1016/0045-7825(85)90088-X
+    Adds -lambda^2/(2 eps) to the Lagrangian: gap = lambda/eps; eliminating
+    lambda locally gives the penalty method. CLOSE, item 3: our
+    [u_t] = K (lambda_t - lambda*_t) is this regularization of the tangential
+    law, with K = 1/eps.
+
+B2  Simo, J.C. & Laursen, T.A. (1992). An augmented Lagrangian treatment of
+    contact problems involving friction. Comput. Struct. 42(1), 97-116.
+    doi:10.1016/0045-7949(92)90540-G
+    Uzawa-type augmented Lagrangian for Coulomb friction: removes the penalty
+    error with a finite penalty by updating the multipliers. PARTIAL, item 3:
+    the remedy if the K-dependence of our penalty matters.
+
+    Laursen, T.A. & Simo, J.C. (1993). Int. J. Numer. Methods Eng. 36(20),
+    3451-3485. doi:10.1002/nme.1620362005
+    Continuum frictional contact, augmented Lagrangian at quadrature points.
+
+B3  Wriggers, P. (2006). Computational Contact Mechanics, 2nd ed. Springer.
+    doi:10.1007/978-3-540-32609-0
+    Textbook: LM, penalty, perturbed and augmented Lagrangian, mortar, friction as
+    a return map. BACKGROUND, items 1, 3.
+
+B4  Kikuchi, N. & Oden, J.T. (1988). Contact Problems in Elasticity. SIAM.
+    doi:10.1137/1.9781611970845
+    Variational-inequality basis of frictional contact. BACKGROUND.
+
+B5  Hueber, S. & Wohlmuth, B.I. (2005). A primal-dual active set strategy for
+    non-linear multibody contact problems. Comput. Methods Appl. Mech. Eng.
+    194(27-29), 3147-3166. doi:10.1016/j.cma.2004.08.006
+B6  Hueber, S., Stadler, G. & Wohlmuth, B.I. (2008). A primal-dual active set
+    algorithm for three-dimensional contact problems with Coulomb friction.
+    SIAM J. Sci. Comput. 30(2), 572-596. doi:10.1137/060671061
+    Mortar with dual LM; primal-dual active set (= semismooth Newton) decides
+    contact and slip nodes inside the Newton solve, no penalty, superlinear
+    convergence [A]. FL Tresca/Coulomb; IMP exact LM; S/S per node, nodes can
+    return to stick. PARTIAL, item 1; differs on 2, 3 (exact, non-monotone).
+
+B7  Wohlmuth, B. (2011). Variationally consistent discretization schemes and
+    numerical algorithms for contact problems. Acta Numer. 20, 569-734.
+    doi:10.1017/S0962492911000079
+    Review: mortar LM spaces, inf-sup stability, semismooth Newton with
+    friction. BACKGROUND, items 1, 3.
+
+B8  Chouly, F. & Hild, P. (2013). A Nitsche-based method for unilateral contact
+    problems: numerical analysis. SIAM J. Numer. Anal. 51(2), 1295-1307.
+    doi:10.1137/12088344X
+    Consistent alternative to penalty, no multipliers. BACKGROUND.
+
+B9  Melosh, H.J. & Raefsky, A. (1981). A simple and efficient method for
+    introducing faults into finite element computations. Bull. Seismol. Soc. Am.
+    71(5), 1391-1400. doi:10.1785/BSSA0710051391
+    Split-node technique: prescribed slip as equivalent nodal forces, no
+    friction. BACKGROUND.
+
+B10 Aagaard, B.T., Knepley, M.G. & Williams, C.A. (2013). A domain decomposition
+    approach to implementing fault slip in finite-element models of quasi-static
+    and dynamic crustal deformation. J. Geophys. Res. Solid Earth 118(6),
+    3059-3079. doi:10.1002/jgrb.50217   (PyLith)
+    Cohesive cells with a Lagrange-multiplier vertex per fault vertex; the
+    multipliers are the fault tractions [FT]. First a solve with zero slip
+    increment (LM = locking traction); where the LM exceed the friction law, the
+    slip increment is iterated using only the fault dofs plus a line search;
+    opening under tension gives zero traction [FT]. FL static friction, linear
+    slip-weakening, time-weakening, rate-state; T_f = T_c - mu_f T_n. IMP exact
+    LM. S/S per vertex. S0: for prescribed slip the LM are the change in
+    traction [FT]; for spontaneous rupture an initial-traction database is added
+    (nv). CLOSE, items 1, 4; PARTIAL, item 3 (exact, not penalty). Note: PyLith
+    v3+ dropped spontaneous rupture (current docs: prescribed slip only).
+
+B11 Goodman, R.E., Taylor, R.L. & Brekke, T.L. (1968). A model for the mechanics
+    of jointed rock. J. Soil Mech. Found. Div. ASCE 94(3), 637-659.
+    doi:10.1061/JSFEAQ.0001133
+    Zero-thickness joint element with normal and shear stiffness: the penalty
+    interface element of DIANA, FLAC, Abaqus fault models. BACKGROUND (contrast
+    with item 1).
+
+B12 Ferronato, M., Gambolati, G., Janna, C. & Teatini, P. (2008). Numerical
+    modelling of regional faults in land subsidence prediction above gas/oil
+    reservoirs. Int. J. Numer. Anal. Methods Geomech. 32(6), 633-657.
+    doi:10.1002/nag.640
+    Elasto-plastic Mohr-Coulomb interface elements for regional faults [A];
+    penalty-type stiffness (nv). BACKGROUND: the Padova group's step before LM.
+
+B13 Franceschini, A., Ferronato, M., Janna, C. & Teatini, P. (2016). A novel
+    Lagrangian approach for the stable numerical simulation of fault and
+    fracture mechanics. J. Comput. Phys. 314, 503-521.
+    doi:10.1016/j.jcp.2016.03.032
+    LM enforce the fault contact constraints; frictional work on the active part
+    (maximum plastic dissipation); strongly nonlinear active set; validated
+    against analytical solutions [A]. FL Coulomb; IMP LM; S/S active set. CLOSE,
+    item 1; PARTIAL, items 2, 3 (exact active set, no penalty).
+
+B14 Franceschini, A., Castelletto, N., White, J.A. & Tchelepi, H.A. (2020).
+    Algebraically stabilized Lagrange multiplier method for frictional contact
+    mechanics with hydraulically active fractures. Comput. Methods Appl. Mech.
+    Eng. 368, 113161. doi:10.1016/j.cma.2020.113161
+    Low-order FE bulk, piecewise-constant LM tractions and pressure per fracture
+    element; not uniformly inf-sup stable, hence two algebraic stabilizations [A].
+    The method family of GEOS. FL Coulomb; IMP stabilized exact LM; S/S per fault
+    element. CLOSE, items 1, 2; PARTIAL, item 3.
+    Note for us: the traction space must be inf-sup compatible with the broken
+    displacement; check it if the multiplier order on fault elements is lowered.
+
+B15 Day, S.M., Dalguer, L.A., Lapusta, N. & Liu, Y. (2005). Comparison of finite
+    difference and boundary integral solutions to three-dimensional spontaneous
+    rupture. J. Geophys. Res. 110(B12), B12307. doi:10.1029/2005JB003813
+    Linear slip-weakening rupture; convergence needs the cohesive zone resolved by
+    >= 3 points (BI) or >= 5 nodes (FD) [A]. BACKGROUND: resolution requirement
+    if we move to slip-weakening.
+
+
+--------------------------------------------------------------------------------
+C. FAULT REACTIVATION AND INDUCED SEISMICITY APPLICATIONS
+--------------------------------------------------------------------------------
+C1  Rutqvist, J., Rinaldi, A.P., Cappa, F. & Moridis, G.J. (2013). Modeling of
+    fault reactivation and induced seismicity during hydraulic fracturing of
+    shale-gas reservoirs. J. Pet. Sci. Eng. 107, 31-44.
+    doi:10.1016/j.petrol.2013.04.023   [FT]
+    TOUGH-FLAC 2D; the fault is a band of finite-thickness elements (ubiquitous
+    joint, Mohr-Coulomb with strain softening, "consistent with a seismological
+    slip-weakening fault model"). Friction drops 0.6 -> 0.2 "to simulate sudden
+    (seismic) shear slip"; M0 = mu A d_mean (circular patch with the 2D rupture
+    length as diameter), M = (2/3) log10 M0 - 6.1. The residual friction controls
+    rupture length and magnitude. S/S per zone; full in-situ stress initialized;
+    fault pressure from the fault-zone elements. CLOSE, items 3, 5; PARTIAL,
+    item 2.
+
+C2  Cappa, F. & Rutqvist, J. (2011a). Impact of CO2 geological sequestration on
+    the nucleation of earthquakes. Geophys. Res. Lett. 38(17), L17313.
+    doi:10.1029/2011GL048487
+    TOUGH-FLAC with evolving fault properties: sudden stress drop and slip,
+    magnitude and energy from the simulated rupture [A]. PARTIAL, items 3, 5.
+
+C3  Cappa, F. & Rutqvist, J. (2011b). Modeling of coupled deformation and
+    permeability evolution during fault reactivation induced by deep underground
+    injection of CO2. Int. J. Greenh. Gas Control 5(2), 336-346.
+    doi:10.1016/j.ijggc.2010.08.005   [FT]
+    Compares FLAC3D zero-thickness interfaces, finite-thickness elements and
+    ubiquitous joints; finite-thickness isotropic plasticity is adequate. Fault
+    pressure from hydraulic elements inside the fault (effective normal stress);
+    gradual, aseismic reactivation. FL Terzaghi Mohr-Coulomb, constant friction.
+    PARTIAL, item 2 (Terzaghi CFF).
+
+C4  Buijze, L., van den Bogert, P.A.J., Wassing, B.B.T. & Orlic, B. (2019).
+    Nucleation and arrest of dynamic rupture induced by reservoir depletion.
+    J. Geophys. Res. Solid Earth 124(4), 3620-3645. doi:10.1029/2018JB016941 [FT]
+    DIANA 2D: quasi-static depletion, then fully dynamic rupture. Interface
+    elements with k_n = f_k E, k_t = f_k G ("very high, in theory infinite").
+    Linear slip-weakening (mu_s, mu_d, D_c); >= 15 interface elements in the
+    process zone; nucleation length matches A8. Fault pressure: reservoir
+    pressure where the reservoir is on one or both sides, otherwise the
+    surrounding unit's. Full K0 in-situ stress initialized. PARTIAL, items 3, 5
+    (same physics; penalty + slip-weakening instead of LM + instantaneous drop).
+
+C5  Buijze, L., van den Bogert, P.A.J., Wassing, B.B.T., Orlic, B. & ten Veen, J.
+    (2017). Fault reactivation mechanisms and dynamic rupture modelling of
+    depletion-induced seismic events in a Rotliegend gas reservoir. Neth. J.
+    Geosci. 96(5), s131-s148. doi:10.1017/njg.2017.27
+    Groningen-type 2D: static stressing, reactivation, nucleation, dynamic
+    rupture; slip-dependent cohesion and friction; fault offset controls the
+    stress concentrations and rupture size [A]. PARTIAL, items 3, 5.
+
+C6  Jha, B. & Juanes, R. (2014). Coupled multiphase flow and poromechanics: A
+    computational model of pore pressure effects on fault slip and earthquake
+    triggering. Water Resour. Res. 50(5), 3776-3808. doi:10.1002/2013WR015175
+    Zero-thickness fault interfaces in 3D, slip under evolving pressure and
+    strength, fixed-stress coupling [A]. Mechanics in PyLith (LM, slip-weakening)
+    and the fault-pressure definition: (nv). PARTIAL, item 1 (likely).
+
+C7  Zbinden, D., Rinaldi, A.P., Urpi, L. & Wiemer, S. (2017). On the
+    physics-based processes behind production-induced seismicity in natural gas
+    fields. J. Geophys. Res. Solid Earth 122(5), 3792-3812.
+    doi:10.1002/2017JB014003
+    Coupled flow-geomechanics (TOUGH-FLAC family), offset fault in a depleting
+    gas field; flow into the fault zone reduces its strength [A]. Fault zone has
+    its own computed pressure. PARTIAL, item 2 (fault pressure).
+
+C8  Franceschini, A., Baldan, S., Ferronato, M., Janna, C., Zoccarato, C.,
+    Frigo, M., Isotton, G. & Teatini, P. Unexpected fault activation due to
+    underground gas storage in produced reservoirs. Part I: Mathematical model and
+    mechanisms. arXiv:2308.02198 (v1 2023, v2 2026; preprint)   [FT]
+    3D frictional contact with LM: displacement + piecewise-constant element
+    tractions, active set with exact Newton; each fault element is stick, slip or
+    open. Slip-weakening laws (piecewise linear, exponential, arctan) against
+    static friction: slip-weakening gives more than twice the slip. LM chosen
+    over penalty as "much more accurate, stable and robust", no extra parameter.
+    Fault pressure change = arithmetic mean of the two sides (non-sealing fault),
+    zero (sealing). Initial stress: gravity only. The active set is NOT monotone
+    (reactivated parts return to stick).
+    CLOSE, items 1, 2 (element-wise, Terzaghi); PARTIAL, item 3 (slip-weakening,
+    exact LM, no frozen direction). Differs from us on p_f: mean of the two
+    sides there, max here.
+    Part II (application): Baldan et al., Front. Earth Sci. 14 (2026) 1933751,
+    doi:10.3389/feart.2026.1933751 (citation checked, content not read).
+
+C9  Wassing, B.B.T., van Wees, J.D. & Fokker, P.A. (2014). Coupled continuum
+    modeling of fracture reactivation and induced seismicity during enhanced
+    geothermal operations. Geothermics 52, 153-164.
+    doi:10.1016/j.geothermics.2014.05.001
+    FLAC3D softening ubiquitous-joint zone with random strengths; reactivated
+    area, M0 and magnitude from a quasi-static model (from a search summary).
+    PARTIAL, items 3, 5.
+
+C10 Cueto-Felgueroso, L., Vila, C., Santillan, D. & Mosquera, J.C. (2018).
+    Numerical modeling of injection-induced earthquakes using laboratory-derived
+    friction laws. Water Resour. Res. 54(12), 9833-9859.
+    doi:10.1029/2017WR022363
+    FE poroelasticity with rate-and-state faults, quasi-dynamic; contact
+    algorithm verified on a slip-weakening fault [A]. BACKGROUND.
+
+C11 Jansen, J.D., Singhal, P. & Vossepoel, F.C. (2019). Insights from
+    closed-form expressions for injection- and production-induced stresses in
+    displaced faults. J. Geophys. Res. Solid Earth 124(7), 7193-7212.
+    doi:10.1029/2019JB017932
+    Inclusion theory, offset faults in 2D: infinite elastic shear stresses at the
+    reservoir/fault corners, so any pressure change gives some slip [A].
+    BACKGROUND: mesh dependence of strength checks at corners.
+
+C12 van den Bogert, P.A.J. & van Eijs, R.M.H.E. (2020). Why Mohr-circle analyses
+    may underestimate the risk of fault reactivation in depleting reservoirs.
+    Int. J. Rock Mech. Min. Sci. 136, 104502. doi:10.1016/j.ijrmms.2020.104502
+    2D FE vs Mohr circle: the onset of slip needs elements of ~2% of the
+    reservoir thickness; coarser meshes overestimate the depletion needed or miss
+    it [A]. PARTIAL, item 2 (element-based activation is mesh dependent).
+
+C13 Urpi, L., Rinaldi, A.P., Rutqvist, J., Cappa, F. & Spiers, C.J. (2016).
+    Dynamic simulation of CO2-injection-induced fault rupture with slip-rate
+    dependent friction coefficient. Geomech. Energy Environ. 7, 47-65.
+    doi:10.1016/j.gete.2016.04.003
+    Contact elements, velocity-weakening/strengthening friction, inertia during
+    rupture [A]. BACKGROUND.
+
+C14 Rutqvist, J., Rinaldi, A.P., Cappa, F., Jeanne, P., Mazzoldi, A., Urpi, L.,
+    Guglielmi, Y. & Vilarrasa, V. (2016). Fault activation and induced
+    seismicity in geological carbon storage - Lessons learned from recent
+    modeling studies. J. Rock Mech. Geotech. Eng. 8(6), 789-804.
+    doi:10.1016/j.jrmge.2016.09.001
+    Review of the TOUGH-FLAC strain-softening work; felt events need brittle
+    fault properties and pressure over a large patch [A]. PARTIAL, item 3.
+
+C15 Galis, M., Ampuero, J.P., Mai, P.M. & Cappa, F. (2017). Induced seismicity
+    provides insight into why earthquake ruptures stop. Sci. Adv. 3(12),
+    eaap7528. doi:10.1126/sciadv.aap7528
+    Self-arrested vs runaway ruptures on prestressed faults with localized
+    pressure [A]. BACKGROUND: whether our activation loop stops short of the
+    whole fault.
+
+    Other applications (citation checked, one line each):
+    - Rutqvist, J., Birkholzer, J., Cappa, F. & Tsang, C.-F. (2007). Energy
+      Convers. Manag. 48(6), 1798-1807. doi:10.1016/j.enconman.2007.01.021
+    - Mazzoldi, A., Rinaldi, A.P., Borgia, A. & Rutqvist, J. (2012). Int. J.
+      Greenh. Gas Control 10, 434-442. doi:10.1016/j.ijggc.2012.07.012
+      (maximum magnitude from fault size + scaling vs TOUGH-FLAC)
+    - Segall, P. (1989). Earthquakes triggered by fluid extraction. Geology
+      17(10), 942. doi:10.1130/0091-7613(1989)017<0942:ETBFE>2.3.CO;2
+    - Segall, P. & Lu, S. (2015). J. Geophys. Res. Solid Earth 120(7),
+      5082-5103. doi:10.1002/2015JB012060 (poroelastic stressing + seismicity
+      rate)
+    - McClure, M.W. & Horne, R.N. (2011). Geophysics 76(6), WC181-WC198.
+      doi:10.1190/geo2011-0064.1 (rate-state results broadly consistent with
+      static/dynamic friction [A]: supports item 3 as a pragmatic choice)
+    - Candela, T. et al. (2019). J. Geophys. Res. Solid Earth 124(7),
+      7081-7104. doi:10.1029/2018JB016670 (Groningen rate-and-state seismicity)
+    - Novikov, A., Voskov, D., Khait, M., Hajibeygi, H. & Jansen, J.D. (2022).
+      J. Comput. Phys. 469, 111598. doi:10.1016/j.jcp.2022.111598 (collocated FV
+      with fault contact mechanics [A])
+    - Orlic, B. & Wassing, B.B.T. (2013). Rock Mech. Rock Eng. 46(3), 421-435.
+      doi:10.1007/s00603-012-0347-6 (content not checked)
+    - Garipov, T.T., Karimi-Fard, M. & Tchelepi, H.A. (2016). Comput. Geosci.
+      20(1), 149-160. doi:10.1007/s10596-015-9554-z (contact imposition not
+      checked; not classified)
+    - Settgast, R.R. et al. (2017). Int. J. Numer. Anal. Methods Geomech. 41(5),
+      627-653. doi:10.1002/nag.2557 (GEOS predecessor, hydraulic fracturing)
+
+
+--------------------------------------------------------------------------------
+D. ENERGY BUDGET AND THE MODE II CHECK
+--------------------------------------------------------------------------------
+D1  Starr, A.T. (1928). Slip in a crystal and rupture in a solid due to shear.
+    Math. Proc. Camb. Phil. Soc. 24(4), 489-500. doi:10.1017/S0305004100014626
+    Classical 2D in-plane shear crack (slip profile, energy). BACKGROUND, item 5.
+
+D2  Eshelby, J.D. (1957). The determination of the elastic field of an
+    ellipsoidal inclusion, and related problems. Proc. R. Soc. Lond. A
+    241(1226), 376-396. doi:10.1098/rspa.1957.0133
+    Crack energies as the flat-ellipsoid limit. BACKGROUND, item 5.
+
+D3  Knopoff, L. (1958). Energy release in earthquakes. Geophys. J. Int. 1(1),
+    44-52. doi:10.1111/j.1365-246X.1958.tb00033.x
+    2D strike-slip (antiplane, Mode III) energy release. BACKGROUND; do not use
+    its constants for our in-plane test.
+
+D4  Pollard, D.D. & Segall, P. (1987). Theoretical displacements and stresses
+    near fractures in rock. In: Fracture Mechanics of Rock, Academic Press,
+    277-349. doi:10.1016/B978-0-12-066266-1.50013-2
+    Standard 2D crack formulas for Modes I, II, III. BACKGROUND, item 5.
+
+D5  Segall, P. (2010). Earthquake and Volcano Deformation. Princeton University
+    Press. doi:10.1515/9781400833856
+    Dislocation and crack models, Mode II slip, fault energy terms. BACKGROUND,
+    items 4, 5.
+
+D6  Kanamori, H. & Brodsky, E.E. (2004). The physics of earthquakes. Rep. Prog.
+    Phys. 67(8), 1429-1496. doi:10.1088/0034-4885/67/8/R03
+    Energy partition Delta W = E_R + E_G + E_H with Delta W = 1/2 (s0 + s1) D A;
+    radiation efficiency, stress drop. CLOSE, item 5: our
+    1/2 int (tau0 + tau1) . slip is this term.
+    Kanamori, H. & Brodsky, E.E. (2001). The physics of earthquakes. Physics
+    Today 54(6), 34-40. doi:10.1063/1.1387590 (cited by C1 for M0 = mu A d)
+
+D7  Kanamori, H. & Rivera, L. (2006). Energy partitioning during an earthquake.
+    AGU Geophys. Monogr. 170, 3-13. doi:10.1029/170GM03
+    Radiated, fracture and thermal energy; M0, E_R, Delta tau [A]. CLOSE, item 5.
+
+D8  Madariaga, R. (1976). Dynamics of an expanding circular fault. Bull. Seismol.
+    Soc. Am. 66(3), 639-666. doi:10.1785/BSSA0660030639
+    Static stress drop vs radiated field. BACKGROUND.
+
+D9  Hanks, T.C. & Kanamori, H. (1979). A moment magnitude scale. J. Geophys. Res.
+    84(B5), 2348-2350. doi:10.1029/JB084iB05p02348
+    Mw from M0 (C1 uses M = (2/3) log10 M0 - 6.1, M0 in N m). Item 5.
+
+D10 Cocco, M., Aretusini, S., Cornelio, C., Nielsen, S.B., Spagnuolo, E.,
+    Tinti, E. & Di Toro, G. (2023). Fracture energy and breakdown work during
+    earthquakes. Annu. Rev. Earth Planet. Sci. 51, 217-252.
+    doi:10.1146/annurev-earth-071822-100304
+    Breakdown work vs fracture energy. BACKGROUND, item 5.
+
+    Also (citation checked): Andrews, D.J. (2005). J. Geophys. Res. 110(B1).
+    doi:10.1029/2004JB003191 (energy loss outside the slip zone);
+    Tinti, E., Spudich, P. & Cocco, M. (2005). J. Geophys. Res. 110(B12).
+    doi:10.1029/2005JB003644 (breakdown work from kinematic models);
+    Harris, R.A. et al. (2009). Seismol. Res. Lett. 80(1), 119-126.
+    doi:10.1785/gssrl.80.1.119 (SCEC/USGS rupture benchmarks with prescribed
+    initial fault tractions: the setup of item 4);
+    Udias, A., Madariaga, R. & Buforn, E. (2014). Source Mechanisms of
+    Earthquakes. Cambridge UP. doi:10.1017/CBO9781139628792.
+
+
+--------------------------------------------------------------------------------
+E. HYBRID / MIXED FORMULATIONS WITH INTERFACE TRACTION MULTIPLIERS
+--------------------------------------------------------------------------------
+E1  Berge, R.L., Berre, I., Keilegavlen, E., Nordbotten, J.M. & Wohlmuth, B.
+    (2020). Finite volume discretization for poroelastic media with fractures
+    modeled by contact mechanics. Int. J. Numer. Methods Eng. 121(4), 644-663.
+    doi:10.1002/nme.6238
+    "A hybrid scheme where the displacements are given in terms of degrees of
+    freedom per element, and an additional Lagrange multiplier representing the
+    traction is added on the fracture faces", imposing the inequality
+    constraints per subface; Coulomb as a complementarity function, semismooth
+    Newton [A]. PorePy. FL Coulomb (constant); IMP exact LM; S/S per subface.
+    CLOSE, items 1, 2; not item 3.
+
+E2  Boon, W.M. & Nordbotten, J.M. (2021). Stable mixed finite elements for linear
+    elasticity with thin inclusions. Comput. Geosci. 25(2), 603-620.
+    doi:10.1007/s10596-020-10013-2
+    Inf-sup stable mixed FE for thin inclusions, no friction [A]. BACKGROUND,
+    item 1 (stability of traction-type interface unknowns).
+
+    Also: Keilegavlen, E. et al. (2021). PorePy. Comput. Geosci. 25(1),
+    243-265. doi:10.1007/s10596-020-10002-5;
+    Stefansson, I., Berre, I. & Keilegavlen, E. (2021). Comput. Methods Appl.
+    Mech. Eng. 386, 114122. doi:10.1016/j.cma.2021.114122 (THM with Coulomb
+    contact, semismooth Newton [A]). B14 and C8 also belong here.
+
+
+--------------------------------------------------------------------------------
+UNVERIFIED (citation not confirmed)
+--------------------------------------------------------------------------------
+  - Rice, J.R. (1980). The mechanics of earthquake rupture. In: Physics of the
+    Earth's Interior (Proc. Int. School of Physics "Enrico Fermi", Course 78),
+    North-Holland, pp. 555-649. No DOI; pages only from secondary lists.
+    Classic source for fault energy and the cohesive zone.
+  - Kostrov, B.V. (1974). Seismic moment and energy of earthquakes, and seismic
+    flow of rock. Izv. Acad. Sci. USSR, Phys. Solid Earth 1, 23-40. Secondary
+    citations only.
+  - Kostrov, B.V. & Das, S. (1988). Principles of Earthquake Source Mechanics.
+    Cambridge UP. Confirmed only through book reviews.
+
+
+--------------------------------------------------------------------------------
+SYNTHESIS: where our choices are standard and where they are not
+--------------------------------------------------------------------------------
+Friction law after activation (item 3)
+  - Dynamic rupture and seismology (A3-A4, B10, B15, C4): linear slip-weakening
+    is the default. Seismicity-rate and nucleation studies: rate-and-state.
+  - Reservoir and CO2 geomechanics: constant Coulomb friction for the onset of
+    slip (C3, B13, B14, E1); for "seismic" events a static-to-residual drop
+    through strain softening (C1: 0.6 -> 0.2; C2; C9).
+  - Our instantaneous drop to tau_r is standard in the quasi-static
+    energy-estimate (TOUGH-FLAC) line of work. Its regularized form,
+    slip-weakening with a finite D_c, is the norm in recent depletion studies
+    (C4, C8).
+
+Imposition (items 1, 3)
+  - Engineering codes (DIANA, FLAC, Abaqus; B11) use penalty interface
+    stiffness. Research fault codes use exact LM with an active set or
+    semismooth Newton (B10, B13, B14, E1, C8).
+  - Our traction multipliers are mainstream; the hybrid broken-displacement
+    setting is closest to E1. Our penalty on the multiplier is a perturbed
+    Lagrangian (B1): legitimate, with an O(1/K) error in the slip law that an
+    augmented-Lagrangian (Uzawa) update removes if needed (B2).
+
+Stick/slip granularity (items 2, 3)
+  - Per vertex (B10, B5-B6), per element/face with piecewise-constant tractions
+    (B14, C8, E1), per integration point or zone (interface elements,
+    plasticity: C1, C4).
+  - Our per-element activation matches the element-wise LM codes. Two choices
+    are unusual:
+    a) activation by the element mean, sliding law applied pointwise: inside one
+       element some points can violate the criterion;
+    b) a MONOTONE active set (no return to stick) with the direction frozen at
+       activation, whereas active-set / semismooth Newton methods let points
+       return to stick (C8 observes it). Acceptable for one quasi-static event
+       under monotone loading, but afterwards check on every sliding element
+       that the slip is aligned with tau and |tau_total| = tau_r.
+
+Initial stress (item 4)
+  Our superposition (friction on S0 n + lambda, lambda = change) matches PyLith
+  (B10) and the SCEC benchmarks (Harris et al. 2009). Reservoir FE codes usually
+  initialize the geostatic state inside the model (C1, C4).
+
+Fault pore pressure (item 2)
+  Practice varies: mean of the two sides for a permeable fault and zero change
+  for a sealing one (C8); reservoir pressure where the reservoir is on either
+  side (C4); a separately computed pressure in the fault zone (C3, C7). Our max of
+  the two sides is close to C4's rule, not to C8's mean.
+
+Warnings for our steps
+  1. Mesh dependence (steps 3-6). An instantaneous drop has zero fracture energy
+     and no nucleation length (A8). The rupture extent, and with it slip, M0 and
+     the released energy, can depend on the mesh: tip stress concentrations grow
+     as h decreases, so finer meshes may activate more elements, up to runaway
+     (seen in step 3b, case D). Check the convergence of the final active set
+     and of Delta W with h; if it does not converge, move to linear
+     slip-weakening and resolve the process zone (>= 3-5 points, B15; C4 used
+     >= 15 elements).
+  2. Corners of offset reservoirs carry stress singularities (C11); any
+     element-based criterion there fails eventually, and the onset of slip needs
+     elements of ~2% of the reservoir thickness (C12).
+  3. Energy (step 5). In a static model Delta W = 1/2 int (tau0 + tau1) . Du;
+     the friction work int tau_r . Du is dissipated, and the rest,
+     1/2 int (tau0 - tau_r) . Du, is the budget for radiation plus fracture
+     energy (D6, D7).
+  4. Mode II check (step 6): use the in-plane solution (D1, D4, D5), not
+     Knopoff's antiplane one (D3). Plane strain, half-length a, uniform stress
+     drop Delta tau:
+       slip(x)      = 2 (1 - nu) Delta tau / G sqrt(a^2 - x^2)
+       int slip dx  = pi (1 - nu) Delta tau a^2 / G
+       Delta W      = 1/2 (tau0 + tau1) int slip dx   (per unit length)
+     Confirm the constants against D5 before using them as the reference.
+  5. Inf-sup (step 4 onwards): the traction space on fault elements must stay
+     compatible with the broken displacement space (B14, E2).

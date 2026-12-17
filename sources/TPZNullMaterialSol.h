@@ -5,6 +5,7 @@
 #include "TPZMatCombinedSpaces.h"
 #include "pzaxestools.h"
 #include "TPZMaterialDataT.h"
+#include "TPZFaultStress.h"
 
 class TPZNullMaterialSol : public TPZMatBase<STATE, TPZMatCombinedSpacesT<STATE>> {
     using TBase = TPZMatBase<STATE, TPZMatCombinedSpacesT<STATE>>;
@@ -65,6 +66,8 @@ public:
 
     REAL slipTendency(const TPZVec<TPZMaterialDataT<STATE>> &datavec); 
 
+    TPZFaultStress &FaultStress() { return fFault; }
+
 
 protected:
 
@@ -77,15 +80,8 @@ protected:
     /** @brief Problem pore-pressure */
     STATE fpp = 0.0;
 
-    STATE fPreStressXX = 0.0;
-
-    STATE fPreStressYY = 0.0;
-
-    STATE fPreStressZZ = 0.0;
-
-    REAL fCohesion = 0.0;
-
-    REAL fAngle = 0.0;
+    /** @brief Fault stress state: tractions, pressure, Mohr-Coulomb (shared with the other fault material) */
+    TPZFaultStress fFault;
 
     /** @brief Cohesive coeffs applied to constitutive/conatct law on the fault 
      * for normal and tangential traction [Kn, Kt1, Kt2]*/

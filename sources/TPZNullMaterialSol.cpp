@@ -98,6 +98,8 @@ int TPZNullMaterialSol::VariableIndex(const std::string &name) const {
     if (!strcmp("PorePressure", name.c_str())) return 5;
     if (!strcmp("SlipTendency", name.c_str())) return 6;
     if (!strcmp("Failure", name.c_str())) return 7;
+    if (!strcmp("SigNEff", name.c_str())) return 8;
+    if (!strcmp("CFF", name.c_str())) return 9;
 
     return -1;
 }
@@ -113,6 +115,8 @@ int TPZNullMaterialSol::NSolutionVariables(int var) const {
         case 5:
         case 6:
         case 7:
+        case 8:
+        case 9:
             return 1;
         case 4:
             return 3;
@@ -123,9 +127,7 @@ int TPZNullMaterialSol::NSolutionVariables(int var) const {
 
 void TPZNullMaterialSol::SetPorePressure(STATE porePress, STATE hydroPress) {
     fpp = porePress;
-	fPreStressXX = hydroPress;
-	fPreStressYY = hydroPress;
-    fPreStressZZ = hydroPress;
+    fFault.SetLegacyPressure(hydroPress);
 }
 
 void TPZNullMaterialSol::SetFaultStiff(TPZVec<STATE> &Kfault){
@@ -133,149 +135,39 @@ void TPZNullMaterialSol::SetFaultStiff(TPZVec<STATE> &Kfault){
 }
 
 void TPZNullMaterialSol::SetCriterionParameters(REAL cohesion, REAL friction) {
-    fCohesion = cohesion;
-    double my_pi = 3.14159265359;
-    fAngle = friction * my_pi / 180.0;
+    fFault.SetCriterion(cohesion, friction);
 }
 
 REAL TPZNullMaterialSol::failureCriteria(TPZVec<STATE> &tension) {
-
-    REAL result = std::abs(tension[1] / (fCohesion - tension[0] * std::tan(fAngle)));
-
-    return result;
+    // tension = [sigma'_n, tau]: Coulomb ratio |tau| / (c - sigma'_n tan(phi)), -1 when the strength is <= 0
+    const REAL strength = fFault.Strength(tension[0]);
+    return (strength > 0.) ? std::abs(tension[1]) / strength : -1.;
 }
 
 REAL TPZNullMaterialSol::slipTendency(const TPZVec<TPZMaterialDataT<STATE>> &datavec) {
-
-    TPZManVector<STATE, 10> Sol;
-    TPZManVector<STATE, 10> Solxy;
-    const  TPZFNMatrix<9,REAL> &axes = datavec[0].axes;
-    TPZFNMatrix<9,REAL> normal(1, 3, 0.0);
-
-    if (fDim+1 == 3) {
-        normal(0, 0) = axes(0, 1) * axes(1, 2) - axes(0, 2) * axes(1, 1);
-        normal(0, 1) = axes(0, 2) * axes(1, 0) - axes(0, 0) * axes(1, 2);
-        normal(0, 2) = axes(0, 0) * axes(1, 1) - axes(0, 1) * axes(1, 0);
-    }
-    else {
-        normal(0, 0) = axes(0, 1);
-        normal(0, 1) = -axes(0, 0);
-    }
-
-    REAL n_norm = std::sqrt(normal(0, 0)*normal(0, 0) + normal(0, 1)*normal(0, 1) + normal(0, 2)*normal(0, 2));
-    REAL t_norm = std::sqrt(axes(0, 0)*axes(0, 0) + axes(0, 1)*axes(0, 1)); //! Generalize this
-    if (n_norm > 1e-12) {
-        normal(0, 0) /= n_norm;
-        normal(0, 1) /= n_norm;
-        normal(0, 2) /= n_norm;
-    } 
-
-    Sol = datavec[0].sol[0]; // Em termos de XY
-    Sol[0] += fPreStressXX;
-    Sol[1] += fPreStressYY;
-    if (fDim+1 == 3) Sol[2] += fPreStressZZ;
-
-    STATE trac_normal = 0.0;
-    STATE trac_tan = 0.0;
-    for (int i = 0; i < fDim+1; i++) {
-        trac_normal += Sol[i]*normal(0, i);
-        trac_tan += Sol[i]*axes(0, i);
-    }
-
-    TPZVec<STATE> tension({trac_normal, trac_tan});
-
-    return failureCriteria(tension);
+    TPZFaultPoint point;
+    fFault.Evaluate(datavec[0], fDim, point);
+    return point.coulombRatio;
 }
 
 void TPZNullMaterialSol::Solution(const TPZVec<TPZMaterialDataT<STATE>> &datavec, int var, TPZVec<STATE> &solOut) {
 
-    TPZManVector<STATE, 10> Sol;
-    TPZManVector<STATE, 10> Solxy;
-    const  TPZFNMatrix<9,REAL> &axes = datavec[0].axes;
-    TPZFNMatrix<9,REAL> normal(1, 3, 0.0);
+    TPZFaultPoint point;
+    fFault.Evaluate(datavec[0], fDim, point);
 
-    if (fDim+1 == 3) {
-        normal(0, 0) = axes(0, 1) * axes(1, 2) - axes(0, 2) * axes(1, 1);
-        normal(0, 1) = axes(0, 2) * axes(1, 0) - axes(0, 0) * axes(1, 2);
-        normal(0, 2) = axes(0, 0) * axes(1, 1) - axes(0, 1) * axes(1, 0);
+    switch (var) {
+        case 1: solOut[0] = point.sigN; return;
+        case 2: solOut[0] = point.tau; return;
+        case 3: solOut[0] = point.slipTendency; return;
+        case 4:
+            for (int i = 0; i < fDim+1; i++)
+                solOut[2] += std::sqrt(point.traction[i]*point.traction[i]);
+            return;
+        case 5: solOut[0] = point.pressure; return;
+        case 6: solOut[0] = point.coulombRatio; return;
+        case 7: solOut[0] = (point.cff >= 0.) ? 1.0 : 0.0; return;
+        case 8: solOut[0] = point.sigNEff; return;
+        case 9: solOut[0] = point.cff; return;
+        default: return;
     }
-    else {
-        normal(0, 0) = axes(0, 1);
-        normal(0, 1) = -axes(0, 0);
-    }
-
-    REAL n_norm = std::sqrt(normal(0, 0)*normal(0, 0) + normal(0, 1)*normal(0, 1) + normal(0, 2)*normal(0, 2));
-    REAL t_norm = std::sqrt(axes(0, 0)*axes(0, 0) + axes(0, 1)*axes(0, 1)); //! Generalize this
-    if (n_norm > 1e-12) {
-        normal(0, 0) /= n_norm;
-        normal(0, 1) /= n_norm;
-        normal(0, 2) /= n_norm;
-    } 
-
-    Sol = datavec[0].sol[0]; // Em termos de XY
-    Sol[0] += fPreStressXX;// - fpp * (3400.0-datavec[0].x[1]);  
-    Sol[1] += fPreStressYY;// - fpp * (3400.0-datavec[0].x[1]);
-    if (fDim+1 == 3) Sol[2] += fPreStressZZ;
-
-    STATE trac_normal = 0.0;
-    TPZManVector<STATE, 3> t_n({0.0, 0.0, 0.0});
-    STATE trac_tan = 0.0;
-    STATE trac_tan2 = 0.0;
-    TPZManVector<STATE, 3> t_t({0.0, 0.0, 0.0});
-    TPZManVector<STATE, 3> t_t2({0.0, 0.0, 0.0});
-    for (int i = 0; i < fDim+1; i++) {
-        trac_normal += Sol[i]*normal(0, i); // traction magnitude in normal direction
-        trac_tan2 += Sol[i]*axes(0, i); // traction magnitude in tangential direction
-    }
-    for (int i = 0; i < fDim+1; i++) {
-        t_n[i] = trac_normal*normal(0, i); // Normal traction 
-        t_t2[i] = trac_tan2*axes(0, i); // Tangential traction
-    }
-    for (int i = 0; i < fDim+1; i++) {
-        t_t[i] = Sol[i]-t_n[i]; 
-        trac_tan += t_t[i]*t_t[i];
-    }
-    trac_tan = std::sqrt(trac_tan);
-
-    if (var == 1) {
-        solOut[0] = trac_normal;
-        return;
-    }
-    else if (var == 2) {
-        solOut[0] = trac_tan2;
-        return;
-    }
-    else if (var == 3) {
-        if (std::abs(trac_normal) < 1.0e-12) DebugStop();
-        solOut[0] = std::abs(trac_tan2/trac_normal);
-        return;
-    }
-    else if (var == 4){
-        for (int i = 0; i < fDim+1; i++)
-            solOut[2] += std::sqrt(Sol[i]*Sol[i]);
-        return;
-    }
-    else if (var == 5){
-        solOut[0] = fPreStressXX;
-        return;
-    }
-    else if (var == 6){
-        TPZVec<STATE> tension({trac_normal, trac_tan2});
-        solOut[0] = failureCriteria(tension);
-        return;
-    }
-    else if (var == 7){
-        TPZVec<STATE> tension({trac_normal, trac_tan2});
-
-        if(failureCriteria(tension) > 1)
-            solOut[0] = 1.0;
-        else
-            solOut[0] = 0.0;
-        return;
-    }
-    else { //!TO CHANGE
-        //TBase::Solution(data,var,Solout);
-        return;
-    }
-
 }

@@ -1,0 +1,813 @@
+DynamicProblem-Reference.txt
+============================
+Reference for class DynamicSimulation (sources/DynamicProblem.h, sources/DynamicProblem.cpp).
+
+The code has almost no comments: this file holds the explanations. The sections below
+follow the order of the code; the same numbered sections appear in the header and the .cpp.
+Keep this file up to date with every change to the class.
+
+Contents
+  0. Conventions (vectors, spaces, assembly modes)
+  W. Workflows (the call order of the drivers)
+  R. Running the scripts (Scripts/dynamic1D.sh, Scripts/dynamicBar2D.sh)
+  T. Types
+  1. Setup: meshes and analysis
+  2. Problem data
+  3. Static problem
+  4. Newmark: initial state (H1 and full hybrid)
+  5. Newmark: matrices and effective system
+  6. Newmark: time loop
+  7. RK4 on the condensed velocity-stress system
+  8. Hybrid utilities: assembly modes, full vectors, equation maps, Pardiso
+  9. Output and Post-Process
+  10. Energy, errors and probes
+  M. Members
+  N. Notes moved from code comments
+  O. Open notes and known issues
+
+
+0. Conventions
+--------------
+Approximation types ("Simulation":{"ApproximationType"}):
+  0 = H1 (TPZDynamicElasticity1D/2D), 1 = hybrid H1 (TPZDynamicHybridElasticity2D).
+  "Condensed": true (hybrid only) = static condensation with rigid-body spaces (fCondensed).
+  "Full hybrid" = hybrid, not condensed (IsFullHybrid()).
+
+Atomic spaces of the hybrid multiphysics mesh (meshvec):
+  0 = lambda (interface tractions), 1 = u (broken H1 displacement),
+  2 = g (distributed multiplier, rigid-body spaces only), 3 = r (rigid-body averages:
+  mean u_x, mean u_y, rotation; rigid-body spaces only). Full hybrid: only 0 and 1.
+
+Vectors:
+  Full vector   = fCmesh->Solution(): all equations. Condensed mesh: the global
+                  equations (lambda, r) come first, then the condensed ones (u, g).
+  Global vector = fAnalysis->Solution(): the equations the analysis solves. Same as
+                  the full vector for H1 and full hybrid; only lambda and r when
+                  condensed.
+  Newmark history (fDisplacement, fVelocity, fAcceleration) are full vectors.
+  RK4 state (y = [lambda ; vmean], fMeanDisplacement) are global vectors.
+
+Space codes used in the code: lambdaSpace = 0, gSpace = 2, rSpace = 3.
+
+Assembly modes:
+  AssemblyMode (this class)                  : EStiff / EMass, mapped by SetAssemblyMode onto
+                                               the H1 materials and the hybrid material.
+  TPZDynamicHybridElasticity2D::AssemblyMode : set by SetHybridAssemblyMode. Used here:
+    EStiff, EMass, EInitialAcceleration, EProjection, EStiffMeanMass, EMeanProjection (see TPZDynamicHybridElasticity2D.h).
+  Functions that change the mode put the materials back in EStiff mode.
+
+Time: SetCurrentTime(t) sets fCurrentTime, which the load lambdas of the materials read.
+Initial conditions are always evaluated at t = 0 (the projections save and restore the time).
+
+
+W. Workflows
+------------
+Newmark, H1 or full hybrid (targets/dynamics1D.cpp, dynamics.cpp, dynamicsBar2D.cpp):
+  GenerateGeoMesh / Generate1DGeoMesh
+  CreateCompMesh (2D, H1 or hybrid) / CreateGeneralCompMesh (1D or 2D H1)
+  SetAnalysis
+  SetLoadFunction, SetLoadFunctionBC, SetInitialDisplacementFunction,
+  SetInitialVelocityFunction, SetExactSolution, SetExactFaceWork, SetTimeStep, SetNumSteps
+                                        (as needed)
+  SolveStaticProblem                    (no-op unless "SolveStaticProblem")
+  Initialize                            -> SetInitialDisplacement, SetInitialVelocity,
+                                           CalculateInitialAcceleration, CalculateEffSystem,
+                                           GenerateOutFile
+  NewmarkMethod                         -> per step: CalculatePredictions, AssembleResidual,
+                                           CalculateEquilibrium, CorrectPredictions,
+                                           SaveResults, PostProcessTimeStep, energy, probes
+
+RK4 on the condensed hybrid system (targets/dynamicsBar2D.cpp with "Condensed": true;
+work in progress, see Formulation-Review.txt):
+  GenerateGeoMesh, CreateCompMesh, SetAnalysis, Set...Function, SetTimeStep, SetNumSteps
+  AssembleCondensedMeanSystem           [A B^T; B M]
+  CheckMeanMass                         checks of M
+  BuildRK4Matrices                      mass blockdiag(A, M), coupling [0 B^T; B 0], factor the mass
+  CalculateInitialCondition             umean_0, vmean_0, lambda_0
+  CheckMeanProjection                   checks of the projections
+  CheckRK4Step                          one step against the Taylor polynomial
+  RungeKutta4th                         the loop (not yet called by any driver; no output yet)
+  Initialize must NOT be called on this path (it stops when the mesh is condensed).
+
+
+R. Running the scripts
+----------------------
+Scripts/dynamic1D.sh runs the 1D bar (targets/dynamics1D.cpp, H1 + Newmark) for several
+meshes and polynomial orders. From the project root:
+  Scripts/dynamic1D.sh [-p <orders>] <input.json> <nElements> [<nElements> ...]
+Example (p = 1, 2, 3, each with 4, 8, 16 and 32 elements):
+  Scripts/dynamic1D.sh -p 1,2,3 Inputs/Dynamic-LongBar.json 4 8 16 32
+  - The input file and at least one number of elements are required.
+  - -p takes comma-separated orders; without it, the "pOrder" of the input is used.
+  - It can be called from any folder (it finds the project root itself); a relative input
+    path is relative to the current folder.
+  - It rebuilds Dynamics1D in build/ first; no separate cmake --build is needed.
+  - Each run writes to Results/<input name>/p<p>/nel<N>/, which is cleared first: VTK series
+    (open the .vtk.series in ParaView), _Energy.txt, _Probes.txt, _Nodes.txt, the solution
+    vectors, a copy of input.json and run.log (screen output).
+  - Scripts/dynamic1D.sh -h prints the usage.
+  - Failed runs are listed at the end (see their run.log) and the exit code is 1.
+
+Input files: Inputs/Example-Dynamic-2D.json explains every key the dynamic targets read (who
+reads it, default, options; with the 1D notes); it is the 2D bar, full hybrid p2 i2, and runs
+with DynamicsBar2D. The static keys (Main) are in Inputs/Example-Static-2D.json. Every dynamic
+input carries the complete set of dynamic keys (the unused ones at their defaults).
+
+Scripts/dynamicBar2D.sh does the same for the 2D bar (targets/dynamicsBar2D.cpp, Newmark;
+Inputs/Dynamic-Bar2D.json: first mode, phase 0, one period; H1 p4 or full hybrid p2 i2 by
+"ApproximationType"; currently full hybrid p2 i2):
+  Scripts/dynamicBar2D.sh [-p <orders>] [-i <internalOrder>] <input.json> <nx> [<nx> ...]
+Example:
+  Scripts/dynamicBar2D.sh -p 1,2,3 Inputs/Dynamic-Bar2D.json 4 8 16 32
+  - nx = elements along x (nx/4 along y). Meshes/Bar2D-nx<nx>.msh must exist (the script
+    stops otherwise); new ones come from Meshes/Bar2D.geo with gmsh (command in its header).
+  - -p as above; -i = internal order (default: "internalOrder" of the input; >= 2 for
+    hybrid). The displacement has order p + i (p2 i2 = order 4). H1 ignores i (NeoPZ sets it
+    to 0): run H1 with -i 0 so the folder name p<p>i0 is true. H1 and hybrid runs of the same
+    input share Results/<input name>/; they do not collide (hybrid i >= 2, H1 i0).
+  - Output: Results/<input name>/p<p>i<i>/nx<N>/, with the same files as the 1D script.
+  - The driver alone: DynamicsBar2D [input.json] [nx] [pOrder] [internalOrder]; without nx it
+    uses the input's "MeshDirectory" and the output names are not changed.
+  - Hybrid u is broken: in _Nodes.txt, a node shared by several elements takes u_h from the
+    first element that contains it. No VTK error fields in 2D (see O).
+  - "Simulation":{"PZLog"} (default true; false in Dynamic-Bar2D.json): false skips the NeoPZ
+    log config, so there is no LOG/ folder (~9 GB per nx32 run), and sends warnings and errors
+    to the console (run.log). Read by InitializeLogging (sources.{h,cpp}) in dynamics1D.cpp
+    and dynamicsBar2D.cpp. Results are byte-identical either way (checked on nx4).
+  - With v0 = 0 (phase 0) run.log shows "WARNING: Pardiso factorization (projection of v0):
+    inertia +0 -0": harmless, TPZLinearAnalysis::Solve skips the solve for a zero right-hand
+    side, so nothing is factored.
+
+
+T. Types
+--------
+Public:
+  LoadFunction      f(x, t, res): body load at x and time t (res = load vector).
+  LoadFunctionBC    f(x, t, rhsVal, matVal): boundary data at x and time t.
+  AssemblyMode      EStiff / EMass (see SetAssemblyMode).
+  InitialFunction   w(x, res): an initial field (u0 or v0); same type as
+                    TPZDynamicHybridElasticity2D::ProjectionFunction.
+  ExactSolution     f(x, t, u, v, gradU): exact displacement u, velocity v = du/dt and
+                    gradient gradU(i, j) = du_i/dx_j. u, v have at least nstate entries
+                    (1 in 1D, 2 in 2D); gradU at least nstate x dim. Given by the driver.
+  ExactFaceWork     W(xa, xb, normal, tn, tn1): exact energy entering an element through
+                    the straight face [xa, xb] over [tn, tn1], int int (sigma n).v ds dt,
+                    with normal the outward normal of that element. Given by the driver
+                    with the closed form of its exact solution (2D).
+  MeanExact         f(gel, r): exact element means r = (mean u_x, mean u_y, rotation) of an
+                    initial field for a volume element (CheckMeanProjection).
+  EnergyValues      kinetic = 1/2 int rho |v|^2 (rho*A in 1D);
+                    strain  = 1/2 int eps^T D eps (D = EA in 1D; Voigt with engineering shear in 2D).
+  EnergyErrors      energyNorm     = ||e||_E = sqrt(1/2 int rho |v - v_h|^2 + 1/2 int eps(u - u_h)^T D eps(u - u_h));
+                    exactEnergy    = 1/2 int rho |v|^2 + 1/2 int eps(u)^T D eps(u) of the exact solution;
+                    l2Displacement = ||u - u_h||_L2.
+Private:
+  PointFields       fields of the full vectors U, V at one volume integration point:
+                    x, weight (quadrature weight * |detJ|), rho (rho*A in 1D), nstate, nstrain,
+                    uh, vh, epsh (eps(u_h) in Voigt form, engineering shear), D (constitutive matrix),
+                    gelIndex (geometric element of the integration point).
+  Probe             a located point (a probe of "Simulation":{"Probes"} or a mesh node of
+                    "NodalOutput"): x, element index of DisplacementFieldMesh() (elIndex)
+                    and parametric coordinates (qsi).
+  MeanBlock         the 3 r equations of one volume element of the condensed mesh:
+                    its geometric element (gel) and its first equation (pos).
+  InterfaceBlock    one hybrid interface element (u trace of one element - lambda of one
+                    face): elementGel (the volume element owning its u equations), faceKey
+                    (smallest lambda equation: the same for the two interface elements of
+                    a face), interiorFace (true when the face has two interface
+                    elements, false for a Dirichlet face), xa, xb (face end points),
+                    normal (unit outward normal of elementGel on the face), eqs (global equation of each
+                    local row), ek (its element matrix: the u-lambda coupling C, as
+                    assembled).
+  ElementBalanceStats  maxima over the run, relative to energy0 = sum E_K at step 0:
+                    maxResidual (|R_K|), maxInterfaceWork (|W_Gamma,K|),
+                    maxSumInterfaceWork (|sum_K W_Gamma,K|), maxInteriorFaceSum
+                    (|W_K->F + W_K'->F|), maxBoundaryFaceWork (|W_F| on Dirichlet
+                    faces), maxFaceFlux (|W_K->F|); absolute: maxFaceWorkError
+                    (|W_K<-F - W_ex|), its step stepMaxFaceWorkError, maxExactFaceWork.
+
+
+1. Setup: meshes and analysis
+-----------------------------
+DynamicSimulation(json inputFile)
+  Stores the input file. Nothing else.
+
+GenerateGeoMesh()
+  Reads the Gmsh mesh MeshDirectory with the physical names of DomainData (dimension
+  "Dimension") and BCs ("Dim"). Fills fVolElsIds and fBcElsIds. Sets fGmesh, returns it.
+
+Generate1DGeoMesh(length = 1, nEls = 1)
+  Uniform 1D mesh on [0, length] with nEls elements: matId 1 (volume), 2 (left BC),
+  3 (right BC). Fills fVolElsIds / fBcElsIds. Sets fGmesh, returns it.
+
+CreateCompMesh()
+  2D computational mesh through TPZH1ApproxCreator, H1 or hybrid (EStandard, boundary
+  hybridized).
+  - Reads DomainData (Young, Poisson, Density, PreStress), BCs (Type, Value1, Value2,
+    ForcingFunction, HybridizeBC) and InSitu_Stress (Pore-Pressure, Sigma_H, Sigma_v).
+  - fCondensed = "Condensed" && hybrid. Condensed: SetShouldCondense and rigid-body spaces.
+  - Materials: TPZDynamicHybridElasticity2D (hybrid) or TPZDynamicElasticity2D (H1, with
+    the optional "LumpedMass", H1 only). Plane stress, or plane strain with "PlaneStrain"
+    (default false). The body load calls fLoadFunction at fCurrentTime, the BC load calls
+    fLoadFunctionBC.
+  - Condensed: every TPZCondensedCompEl gets SetKeepMatrix(true) (AssembleResidual on the
+    condensed elements needs the kept matrices: RK4 loads and projections); DebugStop if the storage is not fully sized.
+  - Prints the equation counts (global, averages, multipliers, all equations).
+  Sets fCmesh, returns it.
+
+CreateGeneralCompMesh()
+  1D or 2D H1 computational mesh built directly (no approximation creator):
+  TPZDynamicElasticity1D (SectionArea from DomainData) or TPZDynamicElasticity2D, with
+  "LumpedMass"; 2D reads "PlaneStrain" as CreateCompMesh does. In 1D a BC with
+  ForcingFunction sets the load-function flag on the volume material (otherwise
+  TPZElasticity1D::ContributeBC stops for Neumann BCs). Sets fCmesh.
+
+IsCondensed()
+  fCondensed (set by CreateCompMesh).
+
+SetAnalysis(renumtype = ENone)
+  TPZLinearAnalysis on fCmesh: TPZSSpStructMatrix (MKL) or TPZFStructMatrix, 4 threads,
+  direct ELU solver. Sets fAnalysis, returns it.
+
+
+2. Problem data
+---------------
+SetLoadFunction(load), SetLoadFunctionBC(load)
+  Body and boundary load functions of (x, t). Must be set before CreateCompMesh /
+  CreateGeneralCompMesh (the materials get the forcing function only if it is set then).
+SetInitialDisplacementFunction(u0), SetInitialVelocityFunction(v0)
+  Initial fields, called before Initialize (Newmark) or CalculateInitialCondition (RK4).
+  u0 is required when "InitialConditionFunc" is true (Newmark). Without v0, v0 = 0.
+  RK4: an unset function gives a zero initial mean.
+SetExactSolution(exact)
+  Exact solution, used by NewmarkMethod ("EnergyAnalysis": errors per step), WriteProbes,
+  ComputeEnergyError and (1D) the VTK error fields of PostProcessTimeStep.
+SetExactFaceWork(work)
+  Exact face work (ExactFaceWork), optional. When set, WriteElementBalance compares the
+  work of every interface element with it (Formulation-Review.txt 15.8). A new
+  exact solution needs its own face-work function.
+SetCurrentTime(t), SetTimeStep(dt), SetNumSteps(n)
+  fCurrentTime, fDt, fNSteps. Initialize reads TimeStep / NumSteps from the input when
+  they are still zero.
+
+
+3. Static problem
+-----------------
+SolveStaticProblem()
+  No-op unless "SolveStaticProblem". Assembles (EStiff) and solves the static problem,
+  loads the solution, writes <MeshName>_Static VTK files.
+  - H1: at t = 0 and on a new matrix (with MKL a reused Pardiso matrix stays flagged as
+    decomposed and keeps the old factorization). Stores fStaticSolution and fStaticSolved
+    for SetInitialDisplacement.
+  - Full hybrid: saddle-point Pardiso settings and inertia check. The solution stays in
+    the analysis (SetInitialDisplacement reads it from there).
+
+
+4. Newmark: initial state (H1 and full hybrid)
+----------------------------------------------
+Initialize()
+  Condensed mesh: PZError + DebugStop (Newmark runs on H1 and the full hybrid system
+  only; the condensed system uses RK4). Otherwise: fNSteps / fDt from the input if not set,
+  SetInitialDisplacement, SetInitialVelocity, fCurrentTime = 0,
+  CalculateInitialAcceleration, CalculateEffSystem, GenerateOutFile, clears the VTK series.
+  With an exact solution in 2D it prints a note that the VTK error fields are skipped (1D
+  only, see ComputeErrorFields).
+
+SetInitialDisplacement()  -> fDisplacement (u0)
+  "InitialConditionFunc" and "SolveStaticProblem" both true -> DebugStop.
+  "InitialConditionFunc" without SetInitialDisplacementFunction -> DebugStop.
+  Hybrid (full): projection of the function (ProjectFunction, EProjection: rho-weighted
+    [M B^T; B 0] (u0, lambda) = (M w, u_D(0)); the lambda slots are replaced later by the
+    physical lambda0 in CalculateInitialAccelerationHybrid), or the vector in the
+    analysis (static solution), or zero.
+  H1: function -> "ProjectionType" "Element" (default, ProjectFunctionH1) or "Global"
+    (L2Projection); static -> fStaticSolution (SolveStaticProblem must have run);
+    otherwise zero.
+
+SetInitialVelocity()  -> fVelocity (v0)
+  H1 with v0: ProjectFunctionH1 (EVelocity). Hybrid with v0: ProjectFunction (EVelocity,
+  Dirichlet values g'(0) = 0), then the multiplier slots are zeroed (lambda has no
+  velocity). Without v0: zero.
+
+ProjectFunctionH1(w, target)  -> full vector
+  H1 materials in EProjection mode with w (the target decides the Dirichlet values),
+  assembled on a new matrix and solved at t = 0 (time restored). Back to EStiff, the
+  function released.
+
+L2Projection(w, intOrder = -1)  -> fDisplacement
+  rho-weighted L2 projection of w on the H1 space, computed in this class (no material
+  Contribute): (M + P) u0 = f + p, M = int rho phi phi^T (consistent), f = int rho w phi,
+  P, p = Dirichlet penalty of BC types 0 (value u_D(0)) and, in 2D, 3 (null displacement
+  in the direction Val2, penalty only). Assembled like TPZStructMatrixOR (constraints
+  applied), solved with its own Cholesky solver (the analysis is not touched), scattered
+  through the equation filter. intOrder: integration order of the volume elements; -1 =
+  the element's own rule (the one ProjectFunctionH1 uses). H1 only, at t = 0.
+  Selected by "ProjectionType": "Global".
+
+ProjectFunction(w, target)  -> full vector   [private]
+  Hybrid version of ProjectFunctionH1: hybrid materials in EProjection mode,
+  [M + coupling] (u, g, r) + B^T lambda = M w with the Dirichlet values of the target, at
+  t = 0, new matrix, saddle-point Pardiso settings and inertia check (full hybrid).
+  Returns GetFullSolution(). Back to EStiff, function released.
+
+CalculateInitialAcceleration()  -> fAcceleration (a0)
+  Hybrid: CalculateInitialAccelerationHybrid. H1: AssembleMatrices(true) (M with the BC
+  penalty), solves M a0 = f(0) - K u0, loads it. With a static start
+  ("SolveStaticProblem" and not "InitialConditionFunc") it compares max|a0| with
+  max|M^-1 f| and warns when a0 > 1e-8 of it (state not in equilibrium).
+  See N1 for the penalty Dirichlet limitation.
+
+CalculateInitialAccelerationHybrid()   [private]
+  Full hybrid only (DebugStop when condensed). Assembles and solves the EInitialAcceleration
+  system [M + B^T, B] (a0, lambda0) = f(0) + prestress - K u0 (BC penalties kept,
+  constraint rhs by BC type, see TPZDynamicHybridElasticity2D::ContributeBCConstrainedMass),
+  with u0 transferred to the mesh first. The lambda slots of the solution (the physical
+  traction at t = 0) go into fDisplacement; a0 with zero lambda slots goes into
+  fAcceleration. Ends with u0 in the mesh and EStiff mode.
+
+
+5. Newmark: matrices and effective system
+-----------------------------------------
+SetAssemblyMode(mode, useMassBCPenalty = false)
+  Sets EStiff / EMass on every volume material (1D H1, 2D H1 or hybrid). For the H1
+  materials, the mass BC penalty is on only in EMass mode with useMassBCPenalty.
+
+AssembleMatrices(compInitAcceleration = false)
+  fStiffMatrix (EStiff) and fLoadVector, fDampMatrix (zero copy of K; damping not
+  included yet), fMassMatrix (EMass). Hybrid: the interface multipliers
+  (TPZLagrangeMultiplierCS) are set to 0 during the stiffness assembly when
+  compInitAcceleration, and during the mass assembly otherwise, and restored afterwards.
+  compInitAcceleration also turns on the mass BC penalty (H1). Ends in EStiff mode.
+
+CalculateEffSystem()
+  AssembleMatrices(), then fEffectiveSys = K + M/(beta dt^2) + gamma/(beta dt) C
+  (TPZSYsmpMatrixPardiso with MKL, TPZFMatrix otherwise). Full hybrid: saddle-point
+  Pardiso settings on it (factored at the first step and reused).
+  Resets fEffectiveFactorizationChecked.
+
+
+6. Newmark: time loop
+---------------------
+NewmarkMethod()
+  Writes step 0, then for n = 1..fNSteps: time t_{n+1}, CalculatePredictions,
+  AssembleResidual (load at the new time; materials in EStiff), CalculateEquilibrium,
+  CorrectPredictions, updates fDisplacement / fVelocity / fAcceleration, SaveResults,
+  PostProcessTimeStep.
+  - "EnergyAnalysis" (not condensed): <MeshName>_Energy.txt with kinetic, strain,
+    E, external work W, balance E - E0 - W (also relative) and, with an exact solution,
+    exact energy, energy-norm error (absolute and relative) and L2 error. See N2.
+  - "Probes": <MeshName>_Probes.txt (SetupProbes, WriteProbes).
+  - "NodalOutput" (default false): <MeshName>_Nodes.txt (SetupNodes, WriteNodes).
+  - SetElementEnergyBalance(true) (set by the driver; no input key): before the loop
+    SetupElementBalance, then per step WriteElementBalance(u_n with lambda_n, u_n+1,
+    v_n+1, f_n, f_n+1) -> <MeshName>_ElementEnergy.txt, and ReportElementBalance at the
+    end. loadPrev is kept when "EnergyAnalysis" or the balance is on.
+  - Condensed mesh: PZError + DebugStop.
+
+CalculatePredictions(u_pred, v_pred)
+  u~ = u_n + dt v_n + dt^2 (1/2 - beta) a_n,  v~ = v_n + dt (1 - gamma) a_n.
+
+CalculateEquilibrium(u_next, u_pred, v_pred)
+  rhs = f_{n+1} + M u~/(beta dt^2) + C (gamma/(beta dt) u~ - v~), solved with
+  fEffectiveSys (set into the analysis), loaded, u_next = solution. Products use the
+  matrix's own storage. Full hybrid: inertia check after the first factorization.
+
+CorrectPredictions(a_next, v_next, u_next, u_pred, v_pred)
+  a_{n+1} = (u_{n+1} - u~)/(beta dt^2),  v_{n+1} = v~ + gamma dt a_{n+1}.
+
+
+7. RK4 on the condensed velocity-stress system
+----------------------------------------------
+Formulation and decisions: Formulation-Review.txt (sections 6-14).
+  [A 0; 0 M] y' + [0 B^T; B 0] y = [F_lambda' ; Fmean],  y = [lambda ; vmean],
+  umean' = vmean,  A lambda_0 = F_lambda(0) - B^T umean_0.
+  A, B: blocks of the condensed stiffness K_c = [A B^T; B 0] (NeoPZ symmetric form,
+  A negative definite). M: rigid-body ("mean") mass, element by element.
+  F_lambda is assumed constant (F_lambda' = 0).
+
+GlobalEquationSpaces(space)
+  Space of each global equation (0 = lambda, 3 = r). DebugStop when not condensed, when
+  a global equation belongs to another space, or when the global equations are not the
+  first equations of the full vector.
+
+MeanBlocks(blocks)   [private]
+  One MeanBlock per volume element: the r connect of its element in meshvec[3] is
+  connect firstR + ic of fCmesh (connects are ordered by atomic space); pos is its block
+  position. DebugStop unless the blocks cover all r equations, 3 per element.
+
+AssembleCondensedMeanSystem()  -> fCondensedMeanSystem = [A B^T; B M]
+  Two assemblies on new matrices: EStiff and EStiffMeanMass. The r-r block of the second
+  minus the r-r block of the first is the clean M: the r-r block of K_c is zero in exact
+  arithmetic but holds round-off (~5e-14 on Bar2D), which would break the exactness of
+  the mean projection (it grows like h^-4 through J). The rhs is not used. Ends in EStiff.
+  (Review file, section 13.)
+
+CheckMeanMass()
+  Reads the r-r block of fCondensedMeanSystem per element (MeanBlocks) and prints:
+  total mass vs rho |Omega| from the geometry, symmetry, translational block m I, first
+  moments |S|/(m h) (informative), and for rectangular elements J vs
+  rho a b (a^2 + b^2)/12. Tolerance 1e-12, except rectangle detection and J: 1e-9 (Gmsh
+  node noise ~1e-12 absolute). 2D only. Run before BuildRK4Matrices (which releases the
+  matrix).
+
+BuildRK4Matrices()
+  From fCondensedMeanSystem (masked copies, same sparse pattern, zeroed entries stay):
+    fMassMatrix  = blockdiag(A, M)   (lambda-r entries zeroed; unfactored, for products)
+    fStiffMatrix = [0 B^T; B 0]      (lambda-lambda and r-r zeroed)
+  Check 1: (mass + coupling) x vs [A B^T; B M] x, random x (seed 20261211).
+  Releases fCondensedMeanSystem. fMassFactored = copy of fMassMatrix with the saddle-point
+  Pardiso settings, factored LDLt. Prints the inertia check
+  (CheckCondensedMassFactorization) and a solve residual for a random rhs. Tolerance 1e-12.
+  NOTE: fStiffMatrix and fMassMatrix have a different meaning here than in Newmark.
+
+CheckCondensedMassFactorization(mat)   [private]
+  Pardiso inertia of the factored blockdiag(A, M): expected +nR (r equations) and
+  -nLambda, no perturbed pivots (iparm 21, 22, 13). Returns true when it matches; without
+  Pardiso it only prints that it is skipped.
+
+ProjectMean(w)  -> global vector [0 ; umean]   [private]
+  rho-weighted rigid-body projection of w per element: EMeanProjection residual assembly
+  gives int rho psi . w in the r rows (the condensation passes them through; the lambda
+  rows, BC data, are zeroed), then fMassFactored solves blockdiag(A, M) z = [0 ; b], and
+  the lambda rows are zeroed again (round-off of A^-1 0). Zero when w is empty. Needs
+  BuildRK4Matrices. Ends in EStiff, the projection function released.
+
+CalculateInitialCondition()
+  Needs BuildRK4Matrices.
+  1. fMeanDisplacement = ProjectMean(u0), vmean_0 = ProjectMean(v0).
+  2. F(0): EStiff residual at t = 0 (sets fCurrentTime = 0). Only the lambda rows are used.
+  3. lambda_0 = A^-1 (F_lambda(0) - B^T umean_0), with B^T umean_0 = fStiffMatrix * umean_0,
+     solved with fMassFactored (r rows set to 0 before and after).
+     Stores fLoadLambda0 = [F_lambda(0) ; 0] and invalidates the reused stage load.
+  4. fAnalysis->Solution() = y_0 = [lambda_0 ; vmean_0].
+  Prints the norms and the relative residual of A lambda_0 + B^T umean_0 - F_lambda(0)
+  (tolerance 1e-12). No LoadSolution: the internal dofs are not touched.
+
+CheckMeanProjection(exactU0 = nullptr, exactV0 = nullptr)
+  Prints checks of ProjectMean, errors relative to the largest exact mean translation;
+  translations and rotation separately, the rotation as a displacement |delta r_theta| h_e:
+  1. rigid translation (1, 0) -> r = (1, 0, 0);
+  2. rigid rotation theta(-y, x) -> r = (-theta yc, theta xc, theta), with x_c NeoPZ's
+     element center (the parametric center mapped; checks x_c too). Tolerance 1e-12.
+  3. with exactU0 / exactV0: fMeanDisplacement and the r rows of fAnalysis->Solution()
+     (vmean_0) against the driver's exact means; the rotation gets the geometric
+     tolerance 1e-9 (the exact means assume ideal rectangles; Gmsh node noise gives a
+     spurious r_theta).
+
+RungeKutta4th()
+  Needs CalculateInitialCondition and "Condensed" (otherwise DebugStop). Reads
+  y_0 = fAnalysis->Solution(); for n = 1..fNSteps: ComputeStages at t_n, time t_{n+1},
+  AdvanceRK4 (y and fMeanDisplacement), fAnalysis->Solution() = y. No output yet:
+  SaveResults / PostProcessTimeStep need the full u_h vector, which comes with the
+  reconstruction (plan steps 8 and 10).
+
+ComputeStages(yn, k1, k2, k3, k4)
+  Stage slopes of M y' = F(t) - K y from yn at t_n = fCurrentTime:
+    k = fMassFactored^-1 (F - fStiffMatrix y), stage points yn + h/2 k1, yn + h/2 k2,
+    yn + h k3, loads at t_n, t_n + h/2 (stages 2 and 3), t_n + h.
+  Stage load (loadAt): EStiff residual at time t; the lambda rows must equal
+  fLoadLambda0 (relative 1e-12, otherwise PZError + DebugStop: F_lambda constant is
+  assumed) and are then set to 0 (F_lambda' = 0); the r rows keep Fmean(t).
+  The load at t_n + h is kept (fStageLoad, fStageLoadTime) and reused as the load at t_n
+  of the next call when the times agree within 1e-10 h. Leaves fCurrentTime = t_n.
+
+AdvanceRK4(y, umean, k1, k2, k3, k4)   [private]
+  umean += h vmean_n + h^2/6 (k1 + k2 + k3)   (r rows; uses y = y_n, so it comes first)
+  y     += h/6 (k1 + 2 k2 + 2 k3 + k4).       h = fDt.
+  The first line equals h/6 (V1 + 2 V2 + 2 V3 + V4), Vi = vmean part of the stage states.
+
+CheckRK4Step()
+  One step from (y_0, umean_0) with ComputeStages + AdvanceRK4, against the degree-4
+  Taylor polynomial of y' = L y + M^-1 F, L = -M^-1 K (what RK4 gives exactly for a load
+  constant over the step):
+    y1     = y0 + h f0 + h^2/2 L f0 + h^3/6 L^2 f0 + h^4/24 L^3 f0
+    umean1 = umean0 + h vmean0 + h^2/2 [f0]_r + h^3/6 [L f0]_r + h^4/24 [L^2 f0]_r
+  with f0 = M^-1 (F(t0) - K y0). Loads at t0, t0 + h/2, t0 + h assembled independently;
+  "not applicable" if they differ. Errors relative to the increment of the step,
+  tolerance 1e-12. Restores fCurrentTime and the reused-load state; does not change
+  fAnalysis->Solution() or fMeanDisplacement.
+
+
+8. Hybrid utilities: assembly modes, full vectors, equation maps, Pardiso
+------------------------------------------------------------------------
+SetHybridAssemblyMode(mode)
+  Sets the mode on every volume material; DebugStop if one is not a
+  TPZDynamicHybridElasticity2D.
+
+SetFullSolution(U)
+  Copies the full vector U into fCmesh->Solution() and transfers it to the atomic meshes
+  connect by connect (TransferMultiphysicsSolution; no uncondensing). Read by the
+  materials and the VTK output. DebugStop if U is not full.
+
+GetFullSolution()
+  Copy of fCmesh->Solution(). Right after fAnalysis->Solve() it is the uncondensed solution.
+
+EquationSpaceMap(space, condensed)
+  For each full equation: its atomic space (-1 = none) and whether it is condensed.
+  Multiphysics connects are ordered by atomic space (as in
+  TPZMultiphysicsCompMesh::LoadSolutionFromMeshes). DebugStop if an equation is claimed
+  twice or a connect belongs to no space. Multiphysics meshes only.
+
+ZeroMultiplierSlots(U)   [private]
+  Zeroes the lambda rows of a full vector (lambda has no velocity). Full hybrid only.
+
+IsFullHybrid()   [private]
+  ApproximationType == 1 and not condensed.
+
+ConfigureSaddlePointSolver(mat)   [private]
+  Pardiso settings for symmetric indefinite saddle-point matrices, set before the first
+  factorization (DebugStop if mat is already factored). No-op without MKL or for a
+  non-Pardiso matrix. See N3 for the parameters and why.
+
+CheckSaddlePointFactorization(mat, where)   [private]
+  After the factorization: Pardiso inertia vs the expected one (positive = non-lambda
+  equations, negative = lambda equations) and the perturbed pivots; prints a WARNING on a
+  mismatch (factorization not trustworthy, or not a pure saddle point, e.g. lambda
+  penalties). Full-vector version (EquationSpaceMap), used by the full hybrid paths.
+
+
+9. Output
+---------
+GenerateOutFile()
+  Opens Displacement-Solution.txt, Velocity-Solution.txt, Acceleration-Solution.txt in
+  the working directory.
+SaveResults()
+  Appends fDisplacement, fVelocity, fAcceleration (full vectors) at fCurrentTime to those
+  files.
+PostProcessTimeStep(dimToPost, step)
+  Puts fDisplacement in the mesh (condensed: SetFullSolution, which does not recompute
+  the internal dofs, kept for the RK4 output; otherwise LoadSolution and
+  TransferMultiphysicsSolution, so the atomic meshes hold it), writes <MeshName>.<step>.vtk
+  (Displacement, Strain, SigmaX, SigmaY, StressEffecY, StressEffecX; 1D: Displacement,
+  Strain, Stress, plus ErrorEnergy and ErrorL2 when ComputeErrorFields returns true) and
+  rewrites <MeshName>.vtk.series.
+Displacement(), Velocity(), Acceleration()
+  Read access to the Newmark history vectors.
+
+
+10. Energy, errors and probes
+-----------------------------
+ComputeEnergy(U, V)
+  Kinetic and strain energy of the full vectors U, V with the element rule (the
+  quadrature of K and M): for the consistent mass it equals 1/2 V^T M V + 1/2 U^T K U
+  without the Dirichlet penalty terms. Prestress is not strain energy (it is a constant
+  load and enters the external work). H1 or full hybrid.
+SetElementEnergyBalance(on)
+  Switches the element energy balance of NewmarkMethod (default off). Hard-coded in the
+  driver (targets/dynamicsBar2D.cpp: elementEnergyBalance, applied to the hybrid only).
+  Full hybrid only: SetupElementBalance stops otherwise. Theory and checks:
+  Formulation-Review.txt section 15.
+ComputeEnergyError(U, V, time, extraOrder = 4)
+  EnergyErrors against fExactSolution at the given time (DebugStop without one).
+  extraOrder is added to each element rule (the integrands are not polynomials; the
+  quadrature error must stay well below the measured error). Exact strain in the Voigt
+  form of B: [du/dx] in 1D, [du/dx, dv/dy, du/dy + dv/dx] in 2D.
+ComputeErrorFields()   [private]
+  Per-element errors for the VTK output, at fCurrentTime, of the solution currently in the
+  mesh (PostProcessTimeStep loads fDisplacement first). Automatic: runs whenever an exact
+  solution is set and "Dimension" is 1; returns false otherwise (2D H1 / hybrid: not done,
+  NeoPZ's TPZElasticity2D::Errors uses half the shear strain against D(2,2) = mu, see O).
+  Sets on each volume material (TPZElasticity1D, DebugStop otherwise) the NeoPZ exact
+  solution: fExactSolution at fCurrentTime, without the velocity; integration order
+  pOrder + internalOrder + 4 (NeoPZ's EvaluateError uses the maximum order of the rule
+  anyway). Resizes fCmesh->ElementSolution() to NElements x NEvalErrors and calls
+  fCmesh->EvaluateError(store, total, fVolElsIds) directly (TPZAnalysis::PostProcessError
+  prints a PZError line when there are fewer than 3 norms). Columns, from
+  TPZElasticity1D::Errors: 0 = energy norm sqrt(int EA (du/dx - du_h/dx)^2) (no 1/2, no
+  kinetic part: it is NOT the energyNorm of ComputeEnergyError; with v = v_h it is
+  sqrt(2) energyNorm), 1 = L2 norm of u - u_h. VTK fields "ErrorEnergy" (index 100) and
+  "ErrorL2" (101) read these columns; they are written as point data, constant per
+  element, in single precision.
+IntegrateVolumeFields(U, V, extraOrder, integrand)   [private]
+  Loops over the volume integration points of DisplacementFieldMesh() (element rule +
+  extraOrder) and calls integrand(PointFields). H1: read element by element on fCmesh.
+  Full hybrid: U and V are moved to meshvec[1] (ToDisplacementMesh), so only u enters;
+  rho and D come from the dynamic material of the same matId. Strain with the B of
+  TPZElasticity1D/2D::Contribute.
+DisplacementFieldMesh()   [private]
+  fCmesh (H1) or meshvec[1] (full hybrid); DebugStop otherwise (condensed).
+ToDisplacementMesh(W)   [private]
+  Full vector W in the equation order of DisplacementFieldMesh(). Hybrid: through
+  SetFullSolution; the mesh solution is restored afterwards.
+ElementEquations(intel, eqs)   [private]
+  Global equation of each local dof of intel, in the order of its shape functions
+  (state-major per function). DebugStop for constrained connects (hanging nodes).
+LocatePoint(x, probe)   [private]
+  Fills probe for the point x (1 to 3 coordinates): the first volume element of
+  DisplacementFieldMesh() that contains it and its parametric coordinates (on a shared node
+  or edge the H1 field is continuous; the broken hybrid field takes that element's value).
+  Returns false if no element contains x.
+EvaluateAtProbe(probe, Wmesh, w)   [private]
+  w = the field of Wmesh (a vector in the equation order of DisplacementFieldMesh(), see
+  ToDisplacementMesh) at the probe point, one entry per state variable.
+SetupProbes()   [private]
+  Reads "Simulation":{"Probes"}: [[x, y, z], ...] (1 to 3 coordinates each) and locates
+  each point (LocatePoint). Returns false when the key is absent; DebugStop if a point is
+  outside.
+WriteProbes(out, step, time)   [private]
+  One row: step, time and per probe u_h, v_h, a_h (and the exact u, v with an exact
+  solution).
+SetupNodes()   [private]
+  "Simulation":{"NodalOutput"} true: collects the corner nodes of the volume elements of
+  fGmesh, sorted by x, then y, then z, and locates each one (LocatePoint) in fNodes.
+  Returns false when the flag is absent or false.
+WriteNodes(out, step, time)   [private]
+  One row: step, time, u_h at every node (all components, node by node), then, with an
+  exact solution, the exact u at every node. The header of <MeshName>_Nodes.txt (written by
+  NewmarkMethod) lists the node coordinates and names the columns u<i>_x ..., uExact<i>_x ....
+  In H1 the nodal u_h equals the vertex coefficient of that node in the solution vector.
+ElementEnergies(U, V)   [private]
+  E_K = 1/2 int_K rho |v_h|^2 + 1/2 int_K eps^T D eps per volume element, keyed by
+  geometric element index (IntegrateVolumeFields, same integrand as ComputeEnergy; the
+  sum equals E of _Energy.txt, checked to 7e-15).
+SetupElementBalance()   [private]
+  Full hybrid only (PZError + DebugStop otherwise). Builds fEquationOwner (the volume
+  element of every u equation, -1 for lambda; every u equation has exactly one owner) and
+  fInterfaceBlocks: CalcStiff of every TPZMultiphysicsInterfaceElement, computed once (the
+  coupling does not change in time). Groups the blocks by faceKey (lambda is a
+  disconnected space, so each face has its own lambda equations): 1 block = Dirichlet
+  face, 2 blocks = interior face, which must belong to different elements and have the
+  same lambda equations (DebugStop otherwise); sets interiorFace. Face geometry from the
+  interface element's geometric element (2D, straight faces): xa, xb and the normal,
+  oriented away from the element center. Stores E_K at step 0 in
+  fElementEnergyPrev, resets fElementBalanceStats and prints the element, interface
+  element, interior face and boundary face counts.
+WriteElementBalance(out, step, time, Uprev, Unext, Vnext, Fprev, Fnext)   [private]
+  Element balance over one step (Formulation-Review.txt 15.2):
+    R_K = (E_K,n+1 - E_K,n) - W_f,K - W_Gamma,K
+    W_f,K     = Du_K^T (f_n + f_n+1)/2           (u rows of K; Du = Unext - Uprev)
+    W_Gamma,K = - sum over K's interface blocks of Du^T ek lambdabar,
+                lambdabar = (lambda_n + lambda_n+1)/2 from the lambda slots of Uprev/Unext
+  Exact for Newmark beta = 1/4, gamma = 1/2, so R_K is round-off. Independent of the time
+  integrator: it only needs the two full states and loads, so RK4 can call it once its
+  states are full vectors. One row (summary, per step): step, time, sum E_K, sum W_f,
+  sum W_Gamma, max |R_K|, element of the max, max |R_K| / E0, max |W_Gamma,K|, then the
+  face columns (Formulation-Review.txt 15.7): max |W_K->F + W_K'->F| over the
+  interior faces, max |W_F| over the Dirichlet faces (both round-off), max |W_K->F| over
+  all blocks (the scale), with W_K->F = - Du^T ek lambdabar of one block. With
+  fExactFaceWork set, two more columns (15.8): max |W_K<-F - W_ex,K<-F| and max |W_ex,K<-F|
+  over all blocks (absolute), W_K<-F = -w the energy entering K through F, W_ex from
+  fExactFaceWork(xa, xb, normal, time - fDt, time). Not
+  covered: BC elements with a stiffness term on u (mixed BCs not hybridized): their
+  energy is not in E_K.
+ReportElementBalance()   [private]
+  Prints fElementBalanceStats (run.log); with fExactFaceWork also max |W_K<-F - W_ex| /
+  max |W_ex| over the run and the step of the largest error.
+
+
+M. Members
+----------
+Input, meshes, analysis
+  fInputFile        the input json.
+  fGmesh, fCmesh    geometric and computational meshes (set by the mesh functions;
+                    nullptr before).
+  fAnalysis         the linear analysis (SetAnalysis; nullptr before).
+  fVolElsIds        material ids of the volume elements.
+  fBcElsIds         material ids of the BC elements.
+  fCondensed        hybrid mesh with static condensation and rigid-body spaces.
+Time
+  fCurrentTime      current time (read by the load lambdas).
+  fDt               time step.
+  fNSteps           number of steps.
+Problem functions
+  fLoadFunction, fLoadFunctionBC                         loads of (x, t).
+  fInitialDisplacementFunction, fInitialVelocityFunction initial fields (H1, full hybrid,
+                                                         and the RK4 means).
+  fExactSolution                                         exact solution (optional).
+  fExactFaceWork                                         exact face work (optional).
+Static problem
+  fStaticSolution   static solution (H1 path), used as u0 by SetInitialDisplacement.
+  fStaticSolved     SolveStaticProblem has run (H1).
+Newmark
+  fBeta, fGamma     Newmark parameters (1/4, 1/2).
+  fStiffMatrix      Newmark: K. RK4: the coupling [0 B^T; B 0] (BuildRK4Matrices).
+  fMassMatrix       Newmark: M. RK4: blockdiag(A, M), unfactored (BuildRK4Matrices).
+  fDampMatrix       C (zero for now).
+  fEffectiveSys     K + M/(beta dt^2) + gamma/(beta dt) C (CalculateEffSystem).
+  fLoadVector       load vector of the last assembly (f(0) after Initialize, then f_{n+1}).
+  fDisplacement, fVelocity, fAcceleration   Newmark history, full vectors.
+  fEffectiveFactorizationChecked   inertia of fEffectiveSys already checked (reset by
+                                   CalculateEffSystem).
+RK4
+  fCondensedMeanSystem  [A B^T; B M], unfactored (AssembleCondensedMeanSystem; released
+                        by BuildRK4Matrices).
+  fMassFactored         LDLt-factored copy of blockdiag(A, M) (BuildRK4Matrices).
+  fMeanDisplacement     umean, global vector with only r rows non-zero
+                        (CalculateInitialCondition, AdvanceRK4).
+  fLoadLambda0          [F_lambda(0) ; 0] (CalculateInitialCondition), checked by ComputeStages.
+  fStageLoad, fStageLoadTime, fStageLoadValid   load at t_n + h of the last ComputeStages
+                        (lambda rows already zeroed), its time and validity.
+Output and probes
+  fSolutionFile, fVelocityFile, fAccelerationFile   text output (GenerateOutFile).
+  fVtkSeries            the .vtk.series json.
+  fProbes               probes of "Simulation":{"Probes"}.
+  fNodes                mesh nodes of "Simulation":{"NodalOutput"} (SetupNodes).
+Element energy balance (full hybrid; SetupElementBalance)
+  fElementBalanceOn     SetElementEnergyBalance (default false).
+  fEquationOwner        geometric element owning each u equation; -1 for lambda.
+  fInterfaceBlocks      the interface element matrices (InterfaceBlock).
+  fElementEnergyPrev    E_K of the last step written.
+  fElementBalanceStats  run maxima (ElementBalanceStats).
+
+
+N. Notes moved from code comments
+---------------------------------
+N1. Penalty Dirichlet BCs and a0 (H1, CalculateInitialAcceleration)
+  Dirichlet conditions are imposed by a penalty (BIGNUMBER on the diagonal of K), not by
+  removing the equation. a0 is solved with M assembled WITH the penalty
+  (AssembleMatrices(true)), so a Dirichlet dof gets a0 ~ 0, as it should. Newmark
+  (CalculateEffSystem) uses M WITHOUT the penalty, so at t = 0 the equation of motion
+  M a0 + K u0 = f0 has a residual at the Dirichlet equations (about 3 in
+  Dynamic-LongBar), which the energy identity of Newmark (beta = 1/4, gamma = 1/2) needs
+  to be zero. Consequences:
+   - The "EnergyAnalysis" balance E - E0 - W jumps at step 1 (about 4e-9 relative in the
+     bar tests) and then stays bounded: constant when the bar starts at rest, oscillating
+     within a few 1e-9 when v0 is not zero. It is not drift.
+   - Solving a0 with M without the penalty conserves the energy including the penalty
+     "spring" (1/2 BIGNUMBER u^2) to round-off, but the Dirichlet dof then has a large a0
+     (about 53 in Dynamic-LongBar) and oscillates at a very high frequency: worse.
+  Removing the limitation needs strong Dirichlet conditions (equation eliminated). The
+  hybrid path imposes Dirichlet through lambda (HybridizeBC) and does not have this offset.
+
+N2. Energy balance (NewmarkMethod)
+  E = kinetic + strain. W_{n+1} = W_n + 1/2 (u_{n+1} - u_n)^T (f_n + f_{n+1}) with f the
+  assembled load vector (loads, prestress, Dirichlet penalty rhs): the trapezoidal rule,
+  exact for Newmark beta = 1/4, gamma = 1/2 with the consistent mass, so E_n - E_0 - W_n = 0.
+  H1 with penalty Dirichlet BCs: a small constant offset from step 1 (N1).
+  Hybrid: the sum also runs over the lambda rows (delta lambda times the constraint rhs).
+  It is the energy identity only for homogeneous constraints (B u = 0 on the interfaces
+  and hybridized Dirichlet BCs with u_D = 0); with a non-zero u_D the reaction work
+  -delta(u_D) . lambda_avg would be needed instead. With "LumpedMass" a warning is printed:
+  the kinetic energy is integrated with the consistent mass, so the balance is not exact.
+
+N3. Pardiso for saddle-point systems (ConfigureSaddlePointSolver)
+  The hybrid matrices are symmetric indefinite saddle points [A B^T; B 0]. The NeoPZ
+  defaults of TPZPardisoSolver for symmetric indefinite matrices (identity ordering with
+  lambda first, 1x1 pivots only, no weighted matching, CG refinement meant for SPD) factor
+  them wrongly: wrong inertia on nx4, zero pivots and an abort on finer meshes. Pardiso
+  keeps its settings per matrix (they also drive the later solves with the same
+  factorization), so they are set on each hybrid matrix before its first factorization.
+  Real symmetric indefinite (mtype -2); checked on Bar2D nx4..nx32 (projection and
+  K + c0 M): residual <= 4e-13 and the exact inertia. iparm (0-based):
+    [0]  = 1   use the values below, not Pardiso's defaults
+    [1]  = 0   minimum degree ordering (METIS, 2, with matching gave a wrong inertia on nx32)
+    [3]  = 0   direct factorization, no CG/CGS iteration
+    [4]  = 0   Pardiso computes the fill-in reducing permutation (NeoPZ passes the identity with 1)
+    [9]  = 8   pivot perturbation 1e-8 (Pardiso default for symmetric indefinite)
+    [10] = 1   symmetric scaling
+    [12] = 1   symmetric weighted matching (2x2 pivots for the zero lambda diagonal)
+    [20] = 1   Bunch-Kaufman pivoting with 1x1 and 2x2 blocks (0 = 1x1 only)
+    [26] = 1   check the matrix structure
+    [27] = 0   double precision
+    [34] = 1   zero-based indexing (as NeoPZ)
+  After the factorization: iparm[21] / [22] = number of positive / negative eigenvalues,
+  iparm[13] = number of perturbed pivots.
+
+N4. Mesh setup details (CreateCompMesh)
+  - The condensed element storage must be fully sized before SetKeepMatrix(true):
+    (a) never sized -> Dim0 = Dim1 = 0; (b) shrunk by an earlier assembly with
+    keepmatrix = false -> K00 is 0x0 while Dim0 keeps its value. Both stop.
+  - The equation count of the averages uses the Lagrange level 4 of the connects
+    (TPZH1ApproxCreator::EAvSol, a protected enum).
+  - Hybrid type EStandard (alternatives in NeoPZ: EStandardSquared, ESemi).
+
+
+O. Open notes and known issues
+------------------------------
+Notes the author left in the code (removed from the code in the 2026-12-11 clean-up):
+  - fNSteps: "Make it as (tf - ti) / dt".
+  - CreateGeneralCompMesh, BCs: "I do not know how to set bcLoadFunc yet".
+  - AssembleMatrices, fDampMatrix: "Not included in the system yet".
+  - SolveStaticProblem: a commented-out fCmesh->TransferMultiphysicsSolution() with
+    "Is this necessary".
+  - PostProcessTimeStep: number of VTK threads "Hard coded" (0).
+  - SetAnalysis: step.SetDirect(ELU) with "Cholesky?".
+Commented-out code removed in the same clean-up (still in git history / the backup):
+  matrix prints in CalculateInitialAcceleration, Ku.AddContribution and the damping
+  product there, InitializeCondensed() in Initialize, CalculateEquilibriumCondensed in
+  NewmarkMethod, CompMeshName in CreateCompMesh, the TPZGeoNode line in Generate1DGeoMesh,
+  "this->fLoadVector = fAnalysis->Rhs()" in Initialize, the post-processing timer print.
+
+Removed in the clean-up of 2026-12-11 (unused): members fConstraint,
+fCondensedEffFingerprint, fStoreMatIds, fSavedSolutionVec, fCondensedEffMatrix,
+fCondensedEffC0, fCondensedEffDt; the filename parameter of GenerateOutFile; locals Dim,
+planestrain, LagMatId, WrapMatId, fForces / Sigma_h (CreateCompMesh), the timer of
+PostProcessTimeStep, and the BC "normal" input (parsed, never used) in both comp-mesh
+functions. fGmesh, fCmesh, fAnalysis are now initialized to nullptr. Initialize on a
+condensed mesh now explains why it stops (the unreachable lines after the stop were removed).
+Removed the same day (condensed Newmark dropped by the author): SetupCondensedEffectiveSystem
+(the former section 7), the condensed branches of NewmarkMethod (one guard at the start
+instead), and the g rows of ZeroMultiplierSlots (now full hybrid only). The hybrid
+material's EEffective mode and SetEffectiveMassFactor (TPZDynamicHybridElasticity2D) are
+no longer used by this class; they were removed from the material too (EEffective mode,
+SetEffectiveMassFactor / EffectiveMassFactor, fEffectiveMassFactor, ContributeEffective).
+
+Known issues (reported, not fixed):
+  - NeoPZ TPZElasticity2D::Errors (also used by TPZHybridElasticity2D::Errors) builds the
+    shear strain as 0.5 (du/dy + dv/dx) and multiplies it by D, whose D(2,2) = mu expects the
+    engineering shear du/dy + dv/dx: the shear part of its energy error is 1/4 of the true
+    one. Why ComputeErrorFields is 1D only.
+  - targets/dynamics.cpp sets no initial displacement function, so it stops in
+    SetInitialDisplacement with any input that has "InitialConditionFunc" true (as had the
+    deleted Inputs/Test-Dynamic.json). Since 2026-12-15 the input file is a required argument
+    (Dynamics <input.json>; no default).

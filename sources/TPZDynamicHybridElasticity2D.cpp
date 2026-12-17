@@ -13,11 +13,15 @@ void TPZDynamicHybridElasticity2D::Contribute(const TPZVec<TPZMaterialDataT<STAT
         case AssemblyMode::EStiff:
             TPZHybridElasticity2D::Contribute(datavec, weight, ek, ef);
             return;
+        case AssemblyMode::EStiffMeanMass:
+            TPZHybridElasticity2D::Contribute(datavec, weight, ek, ef);
+            ContributeMeanMass(datavec, weight, ek);
+            return;
+        case AssemblyMode::EMeanProjection:
+            ContributeMeanProjection(datavec, weight, ek, ef);
+            return;
         case AssemblyMode::EMass:
             ContributeMass(datavec, weight, ek);
-            return;
-        case AssemblyMode::EEffective:
-            ContributeEffective(datavec, weight, ek, ef);
             return;
         case AssemblyMode::EInitialAcceleration:
         case AssemblyMode::EProjection:
@@ -31,11 +35,17 @@ void TPZDynamicHybridElasticity2D::ContributeBC(const TPZVec<TPZMaterialDataT<ST
 {
     switch (fAssemblyMode) {
         case AssemblyMode::EStiff:
-        case AssemblyMode::EEffective: // same boundary terms as the static problem, evaluated at the current time
+        case AssemblyMode::EStiffMeanMass: // the mean mass has no boundary terms
             TPZHybridElasticity2D::ContributeBC(datavec, weight, ek, ef, bc);
             return;
         case AssemblyMode::EMass:
             return;
+        case AssemblyMode::EMeanProjection: {
+            // Boundary matrix as EStiff (the condensation stays the same), no rhs
+            TPZFMatrix<STATE> efBase(ef.Rows(), ef.Cols(), 0.);
+            TPZHybridElasticity2D::ContributeBC(datavec, weight, ek, efBase, bc);
+            return;
+        }
         case AssemblyMode::EInitialAcceleration:
         case AssemblyMode::EProjection:
             ContributeBCConstrainedMass(datavec, weight, ek, ef, bc);
@@ -47,10 +57,56 @@ void TPZDynamicHybridElasticity2D::ContributeBC(const TPZVec<TPZMaterialDataT<ST
 void TPZDynamicHybridElasticity2D::FillDataRequirements(TPZVec<TPZMaterialDataT<STATE>> &datavec) const
 {
     TPZMatCombinedSpacesT<STATE>::FillDataRequirements(datavec);
-    if (fAssemblyMode == AssemblyMode::EEffective || fAssemblyMode == AssemblyMode::EInitialAcceleration) {
+    if (fAssemblyMode == AssemblyMode::EInitialAcceleration) {
         if (datavec.size() < 2) DebugStop();
-        datavec[1].fNeedsSol = true; // u_pred (EEffective) or u0 and its gradient (EInitialAcceleration)
+        datavec[1].fNeedsSol = true; // u0 and its gradient
     }
+}
+
+void TPZDynamicHybridElasticity2D::ContributeMeanMass(const TPZVec<TPZMaterialDataT<STATE>> &datavec, REAL weight,
+                                                      TPZFMatrix<STATE> &ek) const
+{
+    // Layout of TPZHybridElasticity2D::Contribute with rigid-body spaces: u (2 phr), g (3), r (3)
+    const int64_t phr = datavec[1].phi.Rows();
+    if (datavec.size() < 4 || ek.Rows() != 2 * phr + 6) DebugStop();
+    const int64_t r0 = 2 * phr + 3;
+
+    // rho G at this point, psi = (1,0), (0,1), (-(y-yc), x-xc): same x and x_c as the rigid-body coupling (rigcouple)
+    const TPZVec<REAL> &x = datavec[0].x;
+    const TPZVec<REAL> &xc = datavec[2].XCenter;
+    const REAL dx = x[0] - xc[0], dy = x[1] - xc[1];
+    const STATE f = weight * fDensity;
+    ek(r0, r0)         += f;
+    ek(r0 + 1, r0 + 1) += f;
+    ek(r0, r0 + 2)     += -f * dy;
+    ek(r0 + 2, r0)     += -f * dy;
+    ek(r0 + 1, r0 + 2) += f * dx;
+    ek(r0 + 2, r0 + 1) += f * dx;
+    ek(r0 + 2, r0 + 2) += f * (dx * dx + dy * dy);
+}
+
+void TPZDynamicHybridElasticity2D::ContributeMeanProjection(const TPZVec<TPZMaterialDataT<STATE>> &datavec, REAL weight,
+                                                            TPZFMatrix<STATE> &ek, TPZFMatrix<STATE> &ef)
+{
+    if (!fProjectionFunction) DebugStop();
+
+    // Matrix as EStiffMeanMass; its rhs (f + prestress) is dropped
+    TPZFMatrix<STATE> efBase(ef.Rows(), ef.Cols(), 0.);
+    TPZHybridElasticity2D::Contribute(datavec, weight, ek, efBase);
+    ContributeMeanMass(datavec, weight, ek);
+
+    // rhs: int rho psi . w in the r rows, psi = (1,0), (0,1), (-(y-yc), x-xc) (same x and x_c as ContributeMeanMass)
+    const int64_t phr = datavec[1].phi.Rows();
+    if (ef.Rows() != 2 * phr + 6) DebugStop();
+    const int64_t r0 = 2 * phr + 3;
+    const TPZVec<REAL> &x = datavec[0].x;
+    const TPZVec<REAL> &xc = datavec[2].XCenter;
+    TPZManVector<STATE, 3> w(3, 0.);
+    fProjectionFunction(x, w);
+    const STATE f = weight * fDensity;
+    ef(r0, 0)     += f * w[0];
+    ef(r0 + 1, 0) += f * w[1];
+    ef(r0 + 2, 0) += f * (-(x[1] - xc[1]) * w[0] + (x[0] - xc[0]) * w[1]);
 }
 
 void TPZDynamicHybridElasticity2D::AddMassMatrix(const TPZFMatrix<REAL> &phi, STATE factor, TPZFMatrix<STATE> &ek) const
@@ -62,29 +118,6 @@ void TPZDynamicHybridElasticity2D::AddMassMatrix(const TPZFMatrix<REAL> &phi, ST
             for (int s = 0; s < fNState; s++) {
                 ek(fNState * i + s, fNState * j + s) += val;
             }
-        }
-    }
-}
-
-void TPZDynamicHybridElasticity2D::ContributeEffective(const TPZVec<TPZMaterialDataT<STATE>> &datavec, REAL weight,
-                                                       TPZFMatrix<STATE> &ek, TPZFMatrix<STATE> &ef)
-{
-    if (fEffectiveMassFactor <= 0.) DebugStop(); // c0 = 1/(beta dt^2) not set
-
-    // K + rigid-body coupling | f + prestress
-    TPZHybridElasticity2D::Contribute(datavec, weight, ek, ef);
-
-    // + c0 M | + c0 M u_pred
-    const TPZFMatrix<REAL> &phi = datavec[1].phi;
-    const int64_t nshape = phi.Rows();
-    const STATE factor = weight * fDensity * fEffectiveMassFactor;
-    AddMassMatrix(phi, factor, ek);
-
-    const auto &uPred = datavec[1].sol[0];
-    if (uPred.size() < fNState) DebugStop();
-    for (int64_t i = 0; i < nshape; i++) {
-        for (int s = 0; s < fNState; s++) {
-            ef(fNState * i + s, 0) += factor * uPred[s] * phi(i, 0);
         }
     }
 }

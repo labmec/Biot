@@ -28,7 +28,12 @@ int main(int argc, char* argv[]) {
 #endif
 
 //------------------------------ Reading input file ---------------------------------------
-    std::string filepath = (argc > 1) ? argv[1] : "/home/marina/programming/Biot-Research/Biot/Inputs/Test-Dynamic.json";
+    // Usage: Dynamics <input.json> (required)
+    if (argc < 2) {
+        std::cerr << "Usage: Dynamics <input.json>\n";
+        return 1;
+    }
+    std::string filepath = argv[1];
 
     std::ifstream filejson(filepath);
 
